@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>NUGGIES: Deadliest Species on Earth — PS5 Edition 3D Demo</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&display=swap" rel="stylesheet" />
   <style>
@@ -116,6 +116,14 @@
       position: absolute; transform: translate(-50%, -100%);
       pointer-events: none; white-space: nowrap; transition: opacity 0.15s ease;
     }
+  
+    #scope{position:fixed;inset:0;z-index:25;pointer-events:none;opacity:0;transition:opacity .18s}
+    #scope.on{opacity:1}
+    #scope canvas{position:absolute;inset:0;width:100%;height:100%}
+    #scope-ro{position:absolute;left:50%;top:calc(50% + min(31vh,31vw));transform:translateX(-50%);display:flex;gap:14px;
+      font:800 11px Inter,sans-serif;font-variant-numeric:tabular-nums;color:#fcd34d;text-shadow:0 0 6px #000;white-space:nowrap}
+    .scope-ctl{position:fixed;left:14px;top:50%;transform:translateY(-50%);z-index:31;display:none;flex-direction:column;gap:8px}
+    body.scoped .scope-ctl{display:flex}
   </style>
 </head>
 <body>
@@ -201,6 +209,13 @@
             onpointerdown="event.preventDefault(); exitVehicle()">🥾 EXIT MECH</button>
   </div>
 
+  <div id="scope"><canvas id="scope-cv"></canvas><div id="scope-ro"><span id="ro-z"></span><span id="ro-r"></span><span id="ro-e"></span></div></div>
+  <div class="scope-ctl">
+    <button class="ui-btn" onclick="scopeStep(1)">＋ Zoom</button>
+    <button class="ui-btn" onclick="scopeStep(-1)">－ Zoom</button>
+    <button class="ui-btn" id="btn-breath" onpointerdown="event.preventDefault();scopeHold(true)" onpointerup="scopeHold(false)" onpointerleave="scopeHold(false)" onpointercancel="scopeHold(false)">🫁 Hold breath [Shift]</button>
+  </div>
+
   <!-- ARMORY / VEHICLE SHOP MODAL -->
   <div id="shop-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('shop-modal')">
     <div class="modal-card">
@@ -278,19 +293,319 @@
       const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'default' });
       renderer.setSize(window.innerWidth || 800, window.innerHeight || 600);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.shadowMap.enabled = false;
+      renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.25;
 
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x0b1528);
-      scene.fog = new THREE.FogExp2(0x13233d, 0.0023);
+      scene.fog = new THREE.FogExp2(0x7389ad, 0.0016);
 
       const camera = new THREE.PerspectiveCamera(58, (window.innerWidth || 800) / (window.innerHeight || 600), 0.1, 950);
+
+      // ===== FX: sky, reflective water, scope =====
+      const SUN_DIR = new THREE.Vector3(180, 210, -240).normalize();
+      const fxSkyMat = new THREE.ShaderMaterial({
+        side: THREE.BackSide, fog: false, depthWrite: false,
+        uniforms: { sun: { value: SUN_DIR }, time: { value: 0 } },
+        vertexShader: 'varying vec3 vD; void main(){ vD=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+        fragmentShader: `varying vec3 vD; uniform vec3 sun; uniform float time;
+          float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+          float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+          float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*n(p);p*=2.03;a*=.5;}return s;}
+          void main(){
+            vec3 d=normalize(vD); float y=max(d.y,0.);
+            vec3 c=mix(vec3(.45,.54,.68),vec3(.16,.28,.52),pow(smoothstep(0.,.35,y),.7));
+            c=mix(c,vec3(.04,.07,.2),smoothstep(.3,.95,y));
+            float s=max(dot(d,sun),0.);
+            c+=vec3(1.,.55,.2)*pow(s,6.)*.55+vec3(1.,.8,.5)*pow(s,64.)*.8;
+            vec2 uv=d.xz/(d.y+.18)*1.4+vec2(time*.004,0.);
+            float cl=smoothstep(.5,.78,fbm(uv))*smoothstep(0.,.12,d.y);
+            c=mix(c,mix(vec3(.55,.5,.6),vec3(1.,.72,.45),pow(s,2.)+.15),cl*.8);
+            gl_FragColor=vec4(c,1.);
+          }`
+      });
+      const rRT = new THREE.WebGLRenderTarget(768, 768);
+      const rcam = new THREE.PerspectiveCamera();
+      const fxWaterMat = new THREE.ShaderMaterial({
+        transparent: true, fog: true,
+        uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
+          tRefl: { value: rRT.texture }, tMat: { value: new THREE.Matrix4() }, time: { value: 0 }, sun: { value: SUN_DIR }, amp: { value: 0.3 }
+        }]),
+        vertexShader: `#include <fog_pars_vertex>
+          uniform mat4 tMat; uniform float time, amp; varying float vH; varying vec4 vUv; varying vec3 vW;
+          void main(){ vec4 wp=modelMatrix*vec4(position,1.); wp.y+=amp*(sin(wp.x*.09+wp.z*.05+time*.5)+.6*sin(-wp.x*.05+wp.z*.11+time*.35+2.)+.35*sin(wp.x*.21-wp.z*.17+time*.8+1.)); vH=wp.y; vW=wp.xyz; vUv=tMat*wp;
+            vec4 mvPosition=viewMatrix*wp; gl_Position=projectionMatrix*mvPosition;
+            #include <fog_vertex>
+          }`,
+        fragmentShader: `uniform sampler2D tRefl; uniform float time, amp; uniform vec3 sun; varying float vH; varying vec4 vUv; varying vec3 vW;
+          #include <fog_pars_fragment>
+          vec2 slope(vec2 p,float t){ vec2 g=vec2(0.);
+            for(int i=0;i<6;i++){ float fi=float(i); float a=fi*1.7+.4; vec2 d=vec2(cos(a),sin(a)); float k=.35*pow(1.55,fi);
+              g+=d*k*.07/(1.+fi*.55)*cos(dot(d,p)*k+t*.04); }
+            return g; }
+          void main(){
+            vec3 V=cameraPosition-vW; float dist=length(V); V/=dist;
+            vec2 sl=slope(vW.xz,time)*exp(-dist*.004)*.25; float c1=cos(vW.x*.09+vW.z*.05+time*.5), c2=cos(-vW.x*.05+vW.z*.11+time*.35+2.), c3=cos(vW.x*.21-vW.z*.17+time*.8+1.); sl+=amp*.9*vec2(c1*.09-c2*.03+c3*.0735, c1*.05+c2*.066-c3*.0595);
+            vec3 N=normalize(vec3(-sl.x,1.,-sl.y));
+            vec3 refl=texture2D(tRefl,vUv.xy/vUv.w+N.xz*.035).rgb;
+            float fr=.02+.98*pow(1.-max(dot(N,V),0.),5.);
+            vec3 c=mix(vec3(.03,.2,.33),refl,clamp(fr*1.15+.12,0.,1.));
+            c+=vec3(1.,.82,.55)*pow(max(dot(N,normalize(sun+V)),0.),380.)*2.2;
+            float fm=smoothstep(.62,1.,(vH+.35)/(amp*1.95+.001))*(.5+.5*sin(vW.x*2.3+time*1.5)*sin(vW.z*2.1-time)); c=mix(c,vec3(.93,.96,1.),fm*.55); gl_FragColor=vec4(c,.93);
+            #include <fog_fragment>
+          }`
+      });
+      let fxWaterMesh = null, fxN = 0;
+      const fxWind = { value: 0 };
+      const fxWindU = { value: new THREE.Vector3(1, 0, 1) };
+      const FXW = { a: 0.6, s: 5, x: 0.56, z: -0.83 };
+      let fxWas = false, fxRip = 0;
+      const fxAmp = () => 0.015;
+      function fxWaveH(x, z, t) {
+        return fxAmp() * (Math.sin(x * 0.09 + z * 0.05 + t * 0.5) + 0.6 * Math.sin(-x * 0.05 + z * 0.11 + t * 0.35 + 2) + 0.35 * Math.sin(x * 0.21 - z * 0.17 + t * 0.8 + 1));
+      }
+      const fxSlope = (x, z, t, dx, dz) => (fxWaveH(x + dx * 1.5, z + dz * 1.5, t) - fxWaveH(x - dx * 1.5, z - dz * 1.5, t)) / 3;
+      const fxWindPill = document.createElement('span'); fxWindPill.className = 'pill';
+      document.querySelector('#top-hud .hud-row').appendChild(fxWindPill);
+      const FXL = 180, fxLeafPos = new Float32Array(FXL * 3), fxLeafCol = new Float32Array(FXL * 3);
+      for (let i = 0; i < FXL; i++) {
+        fxLeafPos[i * 3] = (fxH(i, 31) - 0.5) * 110; fxLeafPos[i * 3 + 1] = 0.4 + fxH(i, 32) * 7; fxLeafPos[i * 3 + 2] = (fxH(i, 33) - 0.5) * 110;
+        const g = fxH(i, 34); fxLeafCol[i * 3] = 0.55 + g * 0.4; fxLeafCol[i * 3 + 1] = 0.6 + g * 0.2; fxLeafCol[i * 3 + 2] = 0.2 + g * 0.15;
+      }
+      const fxLeafGeo = new THREE.BufferGeometry();
+      fxLeafGeo.setAttribute('position', new THREE.BufferAttribute(fxLeafPos, 3));
+      fxLeafGeo.setAttribute('color', new THREE.BufferAttribute(fxLeafCol, 3));
+      const fxLeaves = new THREE.Points(fxLeafGeo, new THREE.PointsMaterial({ size: 0.34, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false }));
+      fxLeaves.frustumCulled = false; scene.add(fxLeaves);
+      function fxH(i, s) { const v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); }
+      function fxSway(mat, amt, fade) {
+        mat.onBeforeCompile = sh => {
+          sh.uniforms.uT = fxWind; sh.uniforms.uW = fxWindU;
+          sh.vertexShader = 'uniform float uT; uniform vec3 uW;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+            `vec3 transformed = vec3(position);
+             float ph = instanceMatrix[3].x*.31 + instanceMatrix[3].z*.23;
+             float bend = ${amt.toFixed(3)} * max(position.y, 0.);
+             float gu = uW.z*(.6+.4*sin(uT*.8+ph*.5)); transformed.x += (uW.x*(.55+.45*sin(uT*1.6+ph))*bend*2. + sin(uT*3.7+ph*1.7)*bend*.35)*gu;
+             transformed.z += (uW.y*(.55+.45*sin(uT*1.6+ph))*bend*2. + cos(uT*1.3+ph*1.2)*bend*.5)*gu;
+             ${fade ? 'transformed *= 1. - smoothstep(55., 95., distance((modelMatrix*instanceMatrix*vec4(0.,0.,0.,1.)).xyz, cameraPosition));' : ''}`);
+        };
+      }
+      function fxMerge(parts) {
+        const P = [], N = [], C = [], m = new THREE.Matrix4(), col = new THREE.Color();
+        parts.forEach(pt => {
+          const g = pt.g.index ? pt.g.toNonIndexed() : pt.g.clone();
+          m.compose(new THREE.Vector3(pt.x || 0, pt.y || 0, pt.z || 0), new THREE.Quaternion(), new THREE.Vector3(pt.sx || 1, pt.sy || 1, pt.sz || 1));
+          g.applyMatrix4(m); col.setHex(pt.c);
+          const p = g.attributes.position, n = g.attributes.normal;
+          for (let i = 0; i < p.count; i++) {
+            const k = pt.tip ? 0.8 + 0.4 * Math.min(1, Math.max(0, (p.getY(i) - pt.y) / (pt.tip))) : 1;
+            P.push(p.getX(i), p.getY(i), p.getZ(i)); N.push(n.getX(i), n.getY(i), n.getZ(i)); C.push(col.r * k, col.g * k, col.b * k);
+          }
+        });
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+        g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+        g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+        return g;
+      }
+      function fxBuildVegetation(group) {
+        const cone = (r, h) => new THREE.ConeGeometry(r, h, 7), ico = (r, d) => new THREE.IcosahedronGeometry(r, d);
+        const trunk = (c) => ({ g: new THREE.CylinderGeometry(0.22, 0.42, 3.2, 7), y: 1.6, c });
+        const pine = fxMerge([trunk(0x4a2f1a),
+          { g: cone(2.5, 2.6), y: 3.1, c: 0x14532d, tip: 2.6 }, { g: cone(2.0, 2.4), y: 4.6, c: 0x166534, tip: 2.4 },
+          { g: cone(1.5, 2.2), y: 6.0, c: 0x15803d, tip: 2.2 }, { g: cone(0.95, 2.0), y: 7.3, c: 0x22a04a, tip: 2.0 }]);
+        const broad = (c1, c2) => fxMerge([trunk(0x5b3a1e),
+          { g: ico(2.1, 1), y: 4.6, c: c1 }, { g: ico(1.5, 1), x: 1.5, y: 4.0, z: 0.4, c: c2 },
+          { g: ico(1.4, 1), x: -1.3, y: 4.3, z: -0.6, c: c2 }, { g: ico(1.3, 1), x: 0.2, y: 5.9, z: 0.3, c: c1 }]);
+        const kinds = [pine, broad(0x2f8f3a, 0x3fae49), broad(0xf472b6, 0xf9a8d4)];
+        const maxN = 700, meshes = kinds.map(g => {
+          const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }); fxSway(mat, 0.012, false);
+          const im = new THREE.InstancedMesh(g, mat, maxN); im.userData.n = 0; im.frustumCulled = false; group.add(im); return im;
+        });
+        const rockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true });
+        const rocks = new THREE.InstancedMesh(ico(1, 0), rockMat, 420); rocks.userData.n = 0; rocks.frustumCulled = false; group.add(rocks);
+        const grassMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }); fxSway(grassMat, 0.22, true);
+        const gg = [], gc = [], gn = [], b0 = new THREE.Color(0x1d5e22), b1 = new THREE.Color(0xb5e34a);
+        for (let b = 0; b < 6; b++) {
+          const a = b * 1.047 + (b % 2) * 0.3, r = 0.1 + (b % 3) * 0.05, h = 0.75 + (b % 3) * 0.15;
+          const cx = Math.cos(a) * r, cz = Math.sin(a) * r, px = -Math.sin(a) * 0.08, pz = Math.cos(a) * 0.08;
+          gg.push(cx - px, 0, cz - pz, cx + px, 0, cz + pz, cx + Math.cos(a) * 0.3, h, cz + Math.sin(a) * 0.3);
+          gc.push(b0.r, b0.g, b0.b, b0.r, b0.g, b0.b, b1.r, b1.g, b1.b); gn.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+        }
+        const grassGeo = new THREE.BufferGeometry();
+        grassGeo.setAttribute('position', new THREE.Float32BufferAttribute(gg, 3));
+        grassGeo.setAttribute('color', new THREE.Float32BufferAttribute(gc, 3));
+        grassGeo.setAttribute('normal', new THREE.Float32BufferAttribute(gn, 3));
+        const grass = new THREE.InstancedMesh(grassGeo, grassMat, 24000); grass.userData.n = 0; grass.frustumCulled = false;
+        grass.userData.fxd = 1; grass.receiveShadow = true; group.add(grass);
+        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), pos = new THREE.Vector3(), sc = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
+        const put = (im, x, y, z, sx, sy, sz, rot, tint) => {
+          q.setFromAxisAngle(up, rot); m.compose(pos.set(x, y, z), q, sc.set(sx, sy, sz));
+          im.setMatrixAt(im.userData.n, m); im.setColorAt(im.userData.n, tint); im.userData.n++;
+        };
+        const biome = (x, z, y) => Math.hypot(x + 155, z - 155) < 68 || Math.hypot(x + 150, z + 115) < 70 || Math.hypot(x, z - 175) < 64 || Math.hypot(x - 145, z - 145) < 70 && y > 10;
+        for (let i = 0; i < 1900; i++) {
+          const x = (fxH(i, 1) - 0.5) * 500, z = -150 + fxH(i, 2) * 410, y = getTerrainHeight(x, z);
+          if (y < 0.5 || y > 16 || Math.hypot(x, z) < 38 || biome(x, z, y)) continue;
+          if (fxH(i, 3) > 0.5 + 0.5 * Math.sin(x * 0.021 + 1) * Math.cos(z * 0.017)) continue;
+          const sak = x > 40 && z > -30 && z < 60, k = sak ? 2 : (y > 5 || fxH(i, 4) < 0.5) ? 0 : 1, im = meshes[k];
+          if (im.userData.n >= maxN) continue;
+          const s = 0.8 + fxH(i, 5) * 0.8, v = 0.85 + fxH(i, 6) * 0.3;
+          put(im, x, y - 0.1, z, s, s * (0.9 + fxH(i, 7) * 0.3), s, fxH(i, 8) * 6.28, col.setRGB(v, v, v));
+        }
+        for (let i = 0; i < 2600; i++) {
+          const x = (fxH(i, 11) - 0.5) * 520, z = -160 + fxH(i, 12) * 420, y = getTerrainHeight(x, z);
+          if (y < 0.2 || Math.hypot(x, z) < 34 || rocks.userData.n >= 420) continue;
+          if (fxH(i, 13) > 0.05 + Math.min(1, y / 28) * 0.5) continue;
+          const s = 0.5 + fxH(i, 14) * (y > 12 ? 3.2 : 1.6), v = 0.55 + fxH(i, 15) * 0.5;
+          put(rocks, x, y + s * 0.15, z, s * 1.3, s * 0.8, s, fxH(i, 16) * 6.28, col.setRGB(v, v * 0.95, v * 0.88));
+        }
+        for (let i = 0; i < 46000 && grass.userData.n < 24000; i++) {
+          const x = (fxH(i, 21) - 0.5) * 500, z = -160 + fxH(i, 22) * 420, y = getTerrainHeight(x, z);
+          if (y < 0.25 || y > 9 || Math.hypot(x, z) < 32 || biome(x, z, y)) continue;
+          if (Math.abs(getTerrainHeight(x + 1.2, z) - y) > 1.1) continue;
+          const s = 1.3 + fxH(i, 23) * 0.9, d = fxH(i, 24);
+          put(grass, x, y, z, s, 0.6 + fxH(i, 25) * 0.5, s, fxH(i, 26) * 6.28, col.setRGB(0.75 + d * 0.35, 0.85 + d * 0.2, 0.6 + d * 0.25));
+        }
+        [...meshes, rocks, grass].forEach(im => { im.count = im.userData.n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; });
+      }
+      function fxShadeTerrain(geo) {
+        const pa = geo.attributes.position, na = geo.attributes.normal, ca = geo.attributes.color, c = new THREE.Color(), t = new THREE.Color(), u = new THREE.Color();
+        const ss = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+        const bands = [0xc2410c, 0xd97706, 0xa83a0e, 0xe9a15b].map(h => new THREE.Color(h));
+        for (let i = 0; i < pa.count; i++) {
+          const x = pa.getX(i), y = pa.getY(i), z = pa.getZ(i), sl = 1 - na.getY(i);
+          const nz = Math.sin(x * 0.7 + z * 0.3) * Math.cos(z * 0.6 - x * 0.2), st = 0.5 + 0.5 * Math.sin(y * 1.1 + nz * 0.8);
+          c.fromBufferAttribute(ca, i);
+          const dM = Math.hypot(x - 145, z - 145), dV = Math.hypot(x + 155, z - 155), dG = Math.hypot(x + 150, z + 115), dE = Math.hypot(x, z - 175);
+          if (y > 0.3 && sl > 0.1) c.lerp(t.setHex(0x6b5f52).lerp(u.setHex(0x9a8c7a), st), ss(0.1, 0.34, sl));
+          if (dM < 95 && y > 9) {
+            c.lerp(t.setHex(0x6b6258).lerp(u.setHex(0x95897a), st), ss(9, 17, y));
+            c.lerp(t.setHex(0xf3f7fb), ss(26 + nz * 2, 33 + nz * 2, y) * (1 - ss(0.3, 0.58, sl)));
+          }
+          if (dV < 62 && y > 2) {
+            c.setHex(0x2f2a28).lerp(t.setHex(0x4b403a), st);
+            c.lerp(t.setHex(0xb4440f), ss(17, 21.5, y) * (0.5 + 0.5 * nz));
+          }
+          if (dG < 64 && y > 1) c.setHex(0xe0f2fe).lerp(t.setHex(0x7db8f5), Math.min(1, Math.abs(Math.sin(x * 0.4) * Math.sin(z * 0.35)) + ss(0.12, 0.4, sl)));
+          if (dE < 60 && y > 1) { c.copy(bands[Math.floor(y / 1.3 + nz * 0.3 + 40) % 4]); c.multiplyScalar(1 - ss(0.1, 0.5, sl) * 0.35); }
+          ca.setXYZ(i, c.r, c.g, c.b);
+        }
+        ca.needsUpdate = true;
+      }
+      const SC = { mags: [4, 8, 14], zi: 0, pitch: 0, blend: 0, kick: 0, breath: 1, tired: false, hold: false, hid: false,
+                   eye: new THREE.Vector3(), dir: new THREE.Vector3(0, 0, 1), tick: 0, dotMil: 1, on: false };
+      const scopeEl = document.getElementById('scope'), scopeCv = document.getElementById('scope-cv');
+      const scopeFov = () => 2 * Math.atan(Math.tan(29 * Math.PI / 180) / SC.mags[SC.zi]) * 180 / Math.PI;
+      window.scopeHold = v => { SC.hold = v; };
+      window.scopeStep = d => { SC.zi = Math.max(0, Math.min(SC.mags.length - 1, SC.zi + d)); drawScope(); };
+      function canScope() {
+        return state.vehicleType === 'none' && state.weaponMode !== 'melee' && (state.sector === 0 || state.sector === 1 || state.sector === 5);
+      }
+      function drawScope() {
+        const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, 2);
+        scopeCv.width = w * dpr; scopeCv.height = h * dpr;
+        const c = scopeCv.getContext('2d'); c.scale(dpr, dpr);
+        const x = w / 2, y = h / 2, R = Math.min(w, h) * 0.46, T = Math.PI * 2;
+        c.fillStyle = '#000'; c.beginPath(); c.rect(0, 0, w, h); c.arc(x, y, R, 0, T, true); c.fill('evenodd');
+        let g = c.createRadialGradient(x, y, R * .72, x, y, R);
+        g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(.85, 'rgba(0,0,0,.45)'); g.addColorStop(1, 'rgba(0,0,0,.92)');
+        c.fillStyle = g; c.beginPath(); c.arc(x, y, R, 0, T); c.fill();
+        g = c.createRadialGradient(x, y, R * .9, x, y, R);
+        g.addColorStop(0, 'rgba(120,80,255,0)'); g.addColorStop(.7, 'rgba(110,70,255,.16)'); g.addColorStop(1, 'rgba(40,220,160,0)');
+        c.fillStyle = g; c.beginPath(); c.arc(x, y, R, 0, T); c.fill();
+        g = c.createLinearGradient(x - R, y - R, x + R, y + R);
+        g.addColorStop(0, '#6b7280'); g.addColorStop(.45, '#111827'); g.addColorStop(1, '#374151');
+        c.strokeStyle = g; c.lineWidth = R * .05; c.beginPath(); c.arc(x, y, R * 1.015, 0, T); c.stroke();
+        c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, R * .995, Math.PI * 1.05, Math.PI * 1.45); c.stroke();
+        c.save(); c.beginPath(); c.arc(x, y, R * .97, 0, T); c.clip();
+        g = c.createLinearGradient(x - R * .6, y - R * .7, x, y - R * .05);
+        g.addColorStop(0, 'rgba(255,255,255,.10)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = g; c.beginPath(); c.ellipse(x - R * .38, y - R * .42, R * .5, R * .16, -.7, 0, T); c.fill(); c.restore();
+        // mil-dot duplex reticle
+        const gap = R * .1, sp = R * .115;
+        c.strokeStyle = c.fillStyle = 'rgba(8,8,8,.92)'; c.lineWidth = 1.2; c.beginPath();
+        c.moveTo(x - R * .98, y); c.lineTo(x - gap, y); c.moveTo(x + gap, y); c.lineTo(x + R * .98, y);
+        c.moveTo(x, y - R * .98); c.lineTo(x, y - gap); c.moveTo(x, y + gap); c.lineTo(x, y + R * .98); c.stroke();
+        c.lineWidth = R * .02; c.beginPath();
+        c.moveTo(x - R * .98, y); c.lineTo(x - R * .5, y); c.moveTo(x + R * .5, y); c.lineTo(x + R * .98, y);
+        c.moveTo(x, y + R * .5); c.lineTo(x, y + R * .98); c.moveTo(x, y - R * .98); c.lineTo(x, y - R * .5); c.stroke();
+        for (let i = 1; i <= 4; i++) [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(d => {
+          c.beginPath(); c.arc(x + d[0] * sp * i, y + d[1] * sp * i, R * .0095, 0, T); c.fill();
+        });
+        c.fillStyle = 'rgba(255,40,40,.95)'; c.beginPath(); c.arc(x, y, R * .0045, 0, T); c.fill();
+        SC.dotMil = 1000 * 2 * Math.tan(scopeFov() * Math.PI / 360) * sp / h;
+      }
+      function scopeUpdate(dt, t, desiredCam, focus) {
+        const can = canScope();
+        if (state.scoped && !can) { state.scoped = false; document.getElementById('btn-scope').classList.remove('active'); }
+        SC.on = state.scoped && can;
+        SC.blend += ((SC.on ? 1 : 0) - SC.blend) * Math.min(1, 9 * dt);
+        if (SC.blend < 0.01) SC.blend = 0;
+        scopeEl.classList.toggle('on', SC.on && SC.blend > 0.6);
+        document.body.classList.toggle('scoped', SC.on);
+        if (SC.blend > 0.8 && !SC.hid) { player.root.visible = false; SC.hid = true; }
+        else if (SC.blend <= 0.8 && SC.hid) { player.root.visible = true; SC.hid = false; }
+        if (SC.on) {
+          const held = keys['shift'] || SC.hold, moving = Math.hypot(player.velX, player.velZ);
+          if (SC.breath < 0.02) SC.tired = true; else if (SC.breath > 0.35) SC.tired = false;
+          const holding = held && !SC.tired;
+          SC.breath = Math.max(0, Math.min(1, SC.breath + (holding ? -0.32 : 0.22) * dt));
+          const amp = (holding ? 0.1 : 1) * (0.0014 + moving * 0.0003) * (SC.tired ? 1.6 : 1);
+          SC.kick *= Math.exp(-7 * dt);
+          const yaw = camYaw + Math.sin(t * 1.3) * amp + Math.sin(t * 3.1) * amp * .4;
+          const pit = SC.pitch + Math.cos(t * 1.7) * amp + Math.sin(t * 2.6 + 1) * amp * .4 + SC.kick;
+          player.root.rotation.y = camYaw;
+          SC.dir.set(Math.sin(yaw) * Math.cos(pit), Math.sin(pit), Math.cos(yaw) * Math.cos(pit));
+          SC.eye.copy(player.root.position); SC.eye.y += 1.5;
+          SC.eye.x += Math.sin(camYaw) * 0.3; SC.eye.z += Math.cos(camYaw) * 0.3;
+          if (SC.tick++ % 6 === 0) {
+            let d = 0, hit = false;
+            enemies.forEach(en => {
+              if (en.hp <= 0) return;
+              const p = en.root.position, ox = p.x - SC.eye.x, oy = p.y + 1.1 - SC.eye.y, oz = p.z - SC.eye.z;
+              const tt = ox * SC.dir.x + oy * SC.dir.y + oz * SC.dir.z;
+              if (tt < 2 || tt > 600 || (hit && tt > d)) return;
+              const dx = ox - SC.dir.x * tt, dy = oy - SC.dir.y * tt, dz = oz - SC.dir.z * tt;
+              if (dx * dx + dy * dy + dz * dz < (en.isBoss ? 9 : 1.6)) { d = tt; hit = true; }
+            });
+            if (!hit) for (let r = 3; r < 600; r += 3) {
+              const px = SC.eye.x + SC.dir.x * r, py = SC.eye.y + SC.dir.y * r, pz = SC.eye.z + SC.dir.z * r;
+              if (py < Math.max(getTerrainHeight(px, pz), state.sector === 0 ? -0.35 : -1e9)) { d = r; break; }
+            }
+            document.getElementById('ro-z').textContent = SC.mags[SC.zi] + '×';
+            const rr = document.getElementById('ro-r');
+            rr.textContent = d ? Math.round(d) + ' m' : '— m'; rr.style.color = hit ? '#fb7185' : '#fcd34d';
+            const cw = FXW.s * (-FXW.x * Math.cos(camYaw) + FXW.z * Math.sin(camYaw));
+            document.getElementById('ro-e').textContent = (SC.pitch * 57.3).toFixed(1) + '° · ' + SC.dotMil.toFixed(1) + ' mil/dot · 💨 ' + (cw > 0 ? '→ ' : '← ') + Math.abs(cw).toFixed(1) + ' m/s';
+          }
+          const b = SC.breath * 100;
+          document.getElementById('btn-breath').style.background = `linear-gradient(90deg,rgba(56,189,248,.6) ${b}%,rgba(15,23,42,.92) ${b}%)`;
+        }
+        if (SC.on) camera.position.lerp(SC.eye, Math.min(1, 20 * dt)); else camera.position.lerp(desiredCam, 12 * dt);
+        camera.lookAt(focus.clone().lerp(SC.eye.clone().addScaledVector(SC.dir, 60), SC.blend));
+      }
+      function fxFlag() {
+        scene.traverse(o => {
+          if (!o.isMesh || o.userData.fxd) return;
+          o.userData.fxd = 1;
+          const m = o.material;
+          if (!m || !m.isMeshStandardMaterial || m.transparent) return;
+          o.receiveShadow = true;
+          const g = o.geometry; if (!g.boundingSphere) g.computeBoundingSphere();
+          if (g.boundingSphere.radius * Math.max(o.scale.x, o.scale.y, o.scale.z) > 0.3) o.castShadow = true;
+        });
+      }
 
       // 3-Point Studio Lighting + Survival Horror Flashlight
       const hemiLight = new THREE.HemisphereLight(0xbae6fd, 0x334155, 0.95);
       scene.add(hemiLight);
       const dirLight = new THREE.DirectionalLight(0xffedd5, 1.15);
       dirLight.position.set(110, 160, -90);
+      const SUN_OFF = dirLight.position.clone();
+      dirLight.castShadow = true; dirLight.shadow.mapSize.set(2048, 2048);
+      Object.assign(dirLight.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 10, far: 420 });
+      dirLight.shadow.bias = -0.0004; dirLight.shadow.normalBias = 0.06; scene.add(dirLight.target);
       scene.add(dirLight);
       const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.45);
       rimLight.position.set(-100, 80, 110);
@@ -302,7 +617,7 @@
       // Golden Hour Sky Dome, Starfield & Sun Corona
       const skyDome = new THREE.Mesh(
         new THREE.SphereGeometry(520, 32, 20),
-        new THREE.MeshBasicMaterial({ color: 0x172554, side: THREE.BackSide })
+        fxSkyMat
       );
       scene.add(skyDome);
 
@@ -905,37 +1220,218 @@
           player.visual.position.y = 3.8;
         } else if (state.vehicleType === 'boat') {
           const bt = BOAT_MODELS[state.selectedBoatIdx];
-          const hullMat = new THREE.MeshStandardMaterial({ color: bt.color, roughness: 0.35, metalness: 0.25 });
-          const deckMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
-          const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.7, roughness: 0.3 });
-
-          // Main Boat Hull + Pointed V-Bow + Transom
-          const hull = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.85, 4.4), hullMat);
-          hull.position.set(0, 0.38, -0.2);
-          const bow = new THREE.Mesh(new THREE.ConeGeometry(1.85, 2.2, 4), hullMat);
-          bow.rotation.x = Math.PI / 2;
-          bow.rotation.y = Math.PI / 4;
-          bow.scale.set(1.0, 1.0, 0.46);
-          bow.position.set(0, 0.38, 2.75);
-
-          // Upper Deck, Bridge Cabin & Naval Turret
-          const deck = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 3.8), deckMat);
-          deck.position.set(0, 0.84, -0.1);
-          const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.85, 1.7), deckMat);
-          cabin.position.set(0, 1.32, -0.55);
-          const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.36, 0.12), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
-          windshield.position.set(0, 1.44, 0.32);
-          const bowCannon = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.35, 10), trimMat);
-          bowCannon.rotation.x = Math.PI / 2;
-          bowCannon.position.set(0, 1.02, 1.85);
-
-          vehicleRig.add(hull, bow, deck, cabin, windshield, bowCannon);
+          const boatKinds = ['hydrofoil', 'cruiser', 'yacht', 'destroyer', 'catamaran', 'galleon'];
+          const sm = buildShipModel(boatKinds[state.selectedBoatIdx % 6], bt.color);
+          sm.mesh.scale.setScalar(0.75);
+          vehicleRig.add(sm.mesh);
           const shipScale = 1.15 + Math.floor(state.selectedBoatIdx / 4) * 0.25;
           vehicleRig.scale.setScalar(shipScale);
           player.visual.position.y = 1.75 * shipScale;
           player.visual.position.z = -0.35 * shipScale;
         } else {
           vehicleRig.scale.setScalar(1.0);
+        }
+      }
+
+      // ===== Ship models: one merged mesh per ship (vertex-coloured) =====
+      function shipHullGeo(L, W, h, bow) {
+        const hw = W / 2, sw = W * 0.42, zs = -L / 2, zb = L / 2 - L * 0.3, tip = L / 2 + L * bow, zc = zb + (tip - zb) * 0.6;
+        const s = new THREE.Shape();
+        s.moveTo(-sw, zs); s.lineTo(sw, zs); s.lineTo(hw, zs + L * 0.14); s.lineTo(hw, zb);
+        s.quadraticCurveTo(hw * 0.85, zc, 0, tip);
+        s.quadraticCurveTo(-hw * 0.85, zc, -hw, zb);
+        s.lineTo(-hw, zs + L * 0.14); s.lineTo(-sw, zs);
+        return new THREE.ExtrudeGeometry(s, { depth: h, bevelEnabled: false, curveSegments: 6 });
+      }
+      const SHIP_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25 });
+      function buildShipModel(kind, col) {
+        const P = [], N = [], CL = [];
+        const m4 = new THREE.Matrix4(), n3 = new THREE.Matrix3(), q = new THREE.Quaternion(), eu = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1), ps = new THREE.Vector3(), v = new THREE.Vector3(), cc = new THREE.Color();
+        const add = (geo, hex, x, y, z, rx, ry, rz) => {
+          const g = geo.index ? geo.toNonIndexed() : geo;
+          m4.compose(ps.set(x || 0, y || 0, z || 0), q.setFromEuler(eu.set(rx || 0, ry || 0, rz || 0)), one);
+          n3.getNormalMatrix(m4); cc.set(hex);
+          const pa = g.attributes.position, na = g.attributes.normal;
+          for (let i = 0; i < pa.count; i++) {
+            v.fromBufferAttribute(pa, i).applyMatrix4(m4); P.push(v.x, v.y, v.z);
+            v.fromBufferAttribute(na, i).applyMatrix3(n3).normalize(); N.push(v.x, v.y, v.z);
+            CL.push(cc.r, cc.g, cc.b);
+          }
+          geo.dispose();
+        };
+        const H = Math.PI / 2;
+        const B = (w, h, d, c, x, y, z, rx, ry, rz) => add(new THREE.BoxGeometry(w, h, d), c, x, y, z, rx, ry, rz);
+        const Cy = (rt, rb, h, c, x, y, z, rx, ry, rz, seg) => add(new THREE.CylinderGeometry(rt, rb, h, seg || 8), c, x, y, z, rx, ry, rz);
+        const Co = (r, h, c, x, y, z, rx, ry, rz) => add(new THREE.ConeGeometry(r, h, 8), c, x, y, z, rx, ry, rz);
+        const hull = (L, W, h, c, top, bow, x) => add(shipHullGeo(L, W, h, bow), c, x || 0, top, 0, H, 0, 0);
+        // waterline stripe, main hull, deck plate (deck level y = 1.3)
+        const std = (L, W, hex, bow, stripe, deckHex, x) => { hull(L + 0.05, W + 0.05, 0.5, stripe, 0.2, bow, x); hull(L, W, 1.0, hex, 1.2, bow, x); hull(L - 0.12, W - 0.14, 0.1, deckHex, 1.3, bow, x); };
+        const WHITE = 0xf1f5f9, GREY = 0x94a3b8, DARK = 0x1f2937, BLACK = 0x0b1020, GLASS = 0x38bdf8, HATCH = 0x64748b;
+        let L = 7.4, W = 3.4, capX = 0, capY = 1.3, capZ = 0;
+
+        if (kind === 'cruiser') {            // twin heavy guns + missile canisters + VLS
+          L = 7.4; W = 3.4; std(L, W, col, 0.16, 0x7f1d1d, GREY);
+          B(2.0, 1.0, 2.6, WHITE, 0, 1.8, -1.4); B(1.5, 0.8, 1.5, WHITE, 0, 2.7, -1.6); B(1.52, 0.2, 0.1, GLASS, 0, 2.75, -0.84);
+          Cy(0.06, 0.08, 1.4, GREY, 0.45, 3.8, -1.9); B(1.0, 0.12, 0.3, DARK, 0.45, 4.5, -1.9); Cy(0.33, 0.4, 1.0, 0x334155, 0, 2.8, -2.75);
+          Cy(0.62, 0.7, 0.35, DARK, 0, 1.48, 2.6, 0, 0, 0, 12); B(1.0, 0.45, 1.2, GREY, 0, 1.9, 2.6);
+          Cy(0.07, 0.07, 1.7, BLACK, -0.24, 1.92, 3.65, H); Cy(0.07, 0.07, 1.7, BLACK, 0.24, 1.92, 3.65, H);
+          B(1.4, 0.12, 1.4, DARK, 0, 1.36, 0.5);
+          for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) B(0.3, 0.04, 0.3, HATCH, (i - 1) * 0.42, 1.44, 0.5 + (j - 1) * 0.42);
+          [-1, 1].forEach(s => { B(0.45, 0.45, 1.5, 0x475569, s * 1.2, 1.75, 1.3, -0.5); B(0.4, 0.4, 0.05, 0xef4444, s * 1.2, 2.13, 1.97, -0.5); });
+          capX = -0.4; capY = 3.1; capZ = -1.4;
+        } else if (kind === 'destroyer') {   // 5-inch gun + VLS + CIWS + torpedo tubes
+          L = 9.2; W = 3.2; std(L, W, col, 0.16, 0x1f2937, GREY);
+          B(1.8, 0.9, 2.2, 0xcbd5e1, 0, 1.75, -0.4); B(1.3, 0.8, 1.3, 0xcbd5e1, 0, 2.6, -0.6); B(1.32, 0.18, 0.1, GLASS, 0, 2.65, 0.06);
+          Cy(0.08, 0.1, 1.0, GREY, 0, 3.5, -0.6); B(0.9, 0.7, 0.08, DARK, 0, 3.55, -0.18); B(0.9, 0.7, 0.08, DARK, 0, 3.55, -1.02); B(0.08, 0.7, 0.9, DARK, 0.42, 3.55, -0.6); B(0.08, 0.7, 0.9, DARK, -0.42, 3.55, -0.6);
+          B(2.0, 0.9, 2.0, 0xcbd5e1, 0, 1.75, -2.7); B(0.8, 0.7, 0.8, 0x334155, 0, 2.55, -1.9, 0.15);
+          Cy(0.28, 0.3, 0.5, WHITE, 0, 2.45, -3.1, 0, 0, 0, 12); Cy(0.05, 0.05, 0.7, BLACK, 0, 2.55, -2.6, H);
+          Cy(0.8, 0.8, 0.04, 0x374151, 0, 1.34, -4.15, 0, 0, 0, 16); Cy(0.5, 0.5, 0.05, 0xfacc15, 0, 1.35, -4.15, 0, 0, 0, 16); Cy(0.4, 0.4, 0.06, 0x374151, 0, 1.36, -4.15, 0, 0, 0, 16);
+          Cy(0.55, 0.6, 0.3, DARK, 0, 1.45, 3.3, 0, 0, 0, 12); B(0.8, 0.4, 1.1, GREY, 0, 1.8, 3.3); Cy(0.07, 0.07, 2.0, BLACK, 0, 1.85, 4.75, H);
+          B(1.6, 0.1, 1.9, DARK, 0, 1.35, 1.5);
+          for (let i = 0; i < 3; i++) for (let j = 0; j < 5; j++) B(0.3, 0.04, 0.3, HATCH, (i - 1) * 0.48, 1.42, 0.75 + j * 0.38);
+          [-1.15, -1.4, 1.15, 1.4].forEach(x => Cy(0.1, 0.1, 1.1, BLACK, x, 1.5, -0.2, H));
+          capX = 0; capY = 2.2; capZ = 0.4;
+        } else if (kind === 'carrier') {     // CIWS + SeaRAM + fighter air wing
+          L = 11.5; W = 4.8; std(L, W, col, 0.1, 0x1f2937, GREY);
+          B(5.8, 0.25, 12.2, 0x374151, 0, 1.45, 0.5);
+          for (let i = 0; i < 8; i++) B(0.14, 0.02, 0.9, WHITE, 0, 1.58, -4.5 + i * 1.35);
+          B(0.14, 0.02, 8, WHITE, 1.0, 1.58, -1.0, 0, 0.12); B(1.1, 0.03, 1.6, DARK, -1.9, 1.58, -1.0);
+          B(0.1, 0.02, 4, GREY, -0.5, 1.58, 4.0); B(0.1, 0.02, 4, GREY, 0.5, 1.58, 4.0);
+          B(1.3, 1.4, 2.8, GREY, 2.2, 2.3, -1.0); B(1.1, 0.8, 1.8, GREY, 2.2, 3.4, -1.2); B(1.12, 0.2, 0.1, GLASS, 2.2, 3.45, -0.28);
+          Cy(0.07, 0.09, 1.4, GREY, 2.2, 4.5, -1.4); B(1.2, 0.1, 0.35, DARK, 2.2, 5.25, -1.4);
+          const jet = (x, z) => {
+            B(0.3, 0.22, 1.5, 0x6b7280, x, 1.7, z); Co(0.15, 0.5, 0x4b5563, x, 1.7, z + 1.0, H);
+            B(0.75, 0.04, 0.5, 0x6b7280, x - 0.45, 1.67, z - 0.1, 0, 0.5); B(0.75, 0.04, 0.5, 0x6b7280, x + 0.45, 1.67, z - 0.1, 0, -0.5);
+            B(0.04, 0.4, 0.35, 0x4b5563, x - 0.12, 1.92, z - 0.6); B(0.04, 0.4, 0.35, 0x4b5563, x + 0.12, 1.92, z - 0.6); B(0.2, 0.12, 0.4, GLASS, x, 1.85, z + 0.15);
+          };
+          jet(-1.7, -4.3); jet(-1.7, -2.9); jet(1.0, -4.3); jet(-1.7, 1.2);
+          [[-3.2, 3.5], [3.2, -3.5], [-3.2, -3.8]].forEach(([x, z]) => { B(0.9, 0.2, 1.0, 0x4b5563, x, 1.2, z); Cy(0.25, 0.25, 0.5, WHITE, x, 1.55, z, 0, 0, 0, 12); Cy(0.05, 0.05, 0.7, BLACK, x, 1.6, z + 0.45, H); });
+          B(0.5, 0.5, 0.8, 0x9ca3af, 3.2, 1.5, 3.6); B(0.5, 0.5, 0.8, 0x9ca3af, -3.2, 1.5, -1.0);
+          capX = -0.4; capY = 1.58; capZ = 2.0;
+        } else if (kind === 'galleon') {     // broadside cannons + bow chasers
+          L = 7.4; W = 3.2; std(L, W, 0x78350f, 0.16, 0x1c0f05, 0xa16207);
+          const WOOD = 0x78350f, DW = 0x451a03, GOLD = 0xfacc15, CREAM = 0xfef3c7;
+          B(2.8, 1.5, 2.4, WOOD, 0, 2.05, -2.4); B(2.9, 0.12, 2.5, GOLD, 0, 2.82, -2.4);
+          for (let i = 0; i < 3; i++) B(0.4, 0.3, 0.05, 0xfde047, -0.8 + 0.8 * i, 2.2, -3.63);
+          B(2.2, 0.8, 1.6, WOOD, 0, 1.7, 2.4); B(2.3, 0.1, 1.7, GOLD, 0, 2.15, 2.4);
+          Cy(0.14, 0.2, 6.2, DW, 0, 4.4, 0.6); Cy(0.07, 0.07, 3.6, DW, 0, 5.85, 0.6, 0, 0, H);
+          B(3.6, 2.2, 0.08, CREAM, 0, 4.7, 0.75); B(3.6, 0.35, 0.09, col, 0, 4.7, 0.76);
+          B(2.6, 1.2, 0.08, CREAM, 0, 6.2, 0.75);
+          Cy(0.12, 0.17, 4.8, DW, 0, 4.5, 2.2); Cy(0.06, 0.06, 3.0, DW, 0, 5.5, 2.2, 0, 0, H); B(2.8, 1.9, 0.08, CREAM, 0, 4.5, 2.35);
+          Cy(0.1, 0.14, 4.0, DW, 0, 4.8, -1.8); B(0.08, 2.0, 2.2, CREAM, 0, 5.3, -2.8);
+          Cy(0.35, 0.28, 0.35, DW, 0, 7.0, 0.6); Cy(0.03, 0.03, 0.8, DW, 0, 7.8, 0.6);
+          B(0.9, 0.55, 0.03, BLACK, 0.45, 7.95, 0.6); Cy(0.12, 0.12, 0.04, WHITE, 0.45, 7.98, 0.63, H); B(0.5, 0.05, 0.03, WHITE, 0.45, 7.85, 0.63, 0, 0, 0.5); B(0.5, 0.05, 0.03, WHITE, 0.45, 7.85, 0.63, 0, 0, -0.5);
+          Cy(0.1, 0.12, 2.6, DW, 0, 2.1, 4.25, 1.22);
+          [-0.8, 0.0, 0.8, 1.4].forEach(z => [-1, 1].forEach(s => { B(0.08, 0.4, 0.45, BLACK, s * 1.62, 0.75, z); Cy(0.13, 0.16, 0.9, DARK, s * 1.85, 0.75, z, 0, 0, H); }));
+          Cy(0.1, 0.1, 1.0, DARK, -0.5, 1.5, 3.9, H); Cy(0.1, 0.1, 1.0, DARK, 0.5, 1.5, 3.9, H);
+          capX = -0.6; capY = 2.88; capZ = -2.8;
+        } else if (kind === 'yacht') {       // bow deck gun
+          L = 7.4; W = 3.0; std(L, W, col, 0.2, 0x7f1d1d, WHITE);
+          B(2.4, 0.8, 3.8, WHITE, 0, 1.7, -0.6); B(2.42, 0.28, 3.4, GLASS, 0, 1.75, -0.6);
+          B(2.0, 0.7, 2.8, WHITE, 0, 2.45, -0.9); B(2.02, 0.25, 2.4, GLASS, 0, 2.5, -0.9);
+          B(1.5, 0.6, 1.6, WHITE, 0, 3.15, -1.1); B(1.52, 0.22, 1.2, GLASS, 0, 3.2, -1.1); B(1.7, 0.08, 1.9, col, 0, 3.5, -1.1);
+          Cy(0.05, 0.05, 1.0, GREY, 0, 4.0, -1.7); B(0.9, 0.08, 0.2, DARK, 0, 4.55, -1.7);
+          B(1.6, 0.2, 1.4, 0xfef3c7, 0, 1.4, 2.0);
+          B(0.5, 0.25, 1.0, col, 0, 1.45, -3.1); B(0.3, 0.12, 0.5, DARK, 0, 1.62, -3.2);
+          Cy(0.35, 0.4, 0.25, DARK, 0, 1.45, 3.4, 0, 0, 0, 12); B(0.5, 0.35, 0.7, GREY, 0, 1.78, 3.4);
+          Cy(0.06, 0.06, 1.3, BLACK, -0.14, 1.8, 4.2, H); Cy(0.06, 0.06, 1.3, BLACK, 0.14, 1.8, 4.2, H);
+          capX = 0; capY = 3.54; capZ = -0.9;
+        } else if (kind === 'hydrofoil') {   // rocket pods + bow machine gun
+          L = 5.4; W = 1.9; std(L, W, col, 0.25, 0x1f2937, WHITE);
+          B(1.3, 0.7, 1.6, WHITE, 0, 1.65, -0.6); B(1.32, 0.4, 0.1, GLASS, 0, 1.8, 0.22);
+          [[1.6, 2.0], [-1.8, 2.4]].forEach(([z, w]) => { B(0.1, 0.9, 0.14, GREY, 0, -0.75, z); B(w, 0.06, 0.45, GREY, 0, -1.2, z); });
+          [-1, 1].forEach(s => { B(0.4, 0.4, 1.0, DARK, s * 0.95, 1.55, 0.6); [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => Co(0.07, 0.25, 0xef4444, s * 0.95 + a * 0.09, 1.55 + b * 0.09, 1.2, H)); });
+          Cy(0.2, 0.25, 0.2, DARK, 0, 1.45, 1.9, 0, 0, 0, 10); Cy(0.04, 0.04, 0.9, BLACK, -0.07, 1.62, 2.3, H); Cy(0.04, 0.04, 0.9, BLACK, 0.07, 1.62, 2.3, H);
+          capX = 0; capY = 2.0; capZ = -0.6;
+        } else if (kind === 'catamaran') {   // missile rack
+          L = 6.0; W = 1.0; std(L, W, col, 0.25, 0x1f2937, WHITE, -0.9); std(L, W, col, 0.25, 0x1f2937, WHITE, 0.9);
+          B(3.2, 0.3, 3.0, col, 0, 1.5, 0); B(2.0, 0.7, 1.6, 0x0f172a, 0, 2.0, -0.6); B(2.02, 0.35, 0.5, 0x22d3ee, 0, 2.15, 0.35);
+          [-0.9, 0.9].forEach(x => { Cy(0.3, 0.35, 0.8, GREY, x, 1.0, -3.3, H); Cy(0.22, 0.22, 0.1, 0x22d3ee, x, 1.0, -3.75, H); });
+          B(1.8, 0.35, 1.2, DARK, 0, 1.82, 1.2);
+          [-0.7, -0.23, 0.23, 0.7].forEach(x => { Cy(0.1, 0.1, 1.3, WHITE, x, 2.1, 1.2, 1.1); Co(0.1, 0.3, 0xef4444, x, 2.18 + 0.2, 1.2 + 0.58, 1.1); });
+          capX = 0; capY = 2.35; capZ = -0.6;
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(CL, 3));
+        const mesh = new THREE.Mesh(geo, SHIP_MAT);
+        return { mesh, L, W, capX, capY, capZ };
+      }
+
+
+      // ===== Usable boat weapons (fire from the real muzzles on the model) =====
+      const BOAT_KINDS = ['hydrofoil', 'cruiser', 'yacht', 'destroyer', 'catamaran', 'galleon'];
+      const BOAT_RATE = { hydrofoil: 0.09, cruiser: 0.4, yacht: 0.22, destroyer: 0.5, catamaran: 0.45, galleon: 0.8 };
+      const BOAT_WEAPON_TEXT = {
+        hydrofoil: 'Twin machine guns + rocket pods (every 6th shot)',
+        cruiser: 'Twin heavy guns + anti-ship missiles (every 4th shot)',
+        yacht: 'Twin deck guns + gold shell (every 5th shot)',
+        destroyer: '5-inch gun + VLS missile salvo (every 3rd shot)',
+        catamaran: 'Homing missile rack, full salvo every 5th shot',
+        galleon: 'Broadside cannons (alternating sides) + bow chasers (every 3rd shot)'
+      };
+      let boatShot = 0;
+      function boatRate() { return BOAT_RATE[BOAT_KINDS[state.selectedBoatIdx % 6]]; }
+      function boatLocal(lx, ly, lz) {
+        const sc = 0.75 * (1.15 + Math.floor(state.selectedBoatIdx / 4) * 0.25), r = player.root.rotation.y, c = Math.cos(r), sn = Math.sin(r);
+        const x = lx * sc, y = ly * sc, z = lz * sc;
+        return new THREE.Vector3(player.root.position.x + x * c + z * sn, player.root.position.y + y, player.root.position.z - x * sn + z * c);
+      }
+      function fireBoatWeapon(forward, mod) {
+        const kind = BOAT_KINDS[state.selectedBoatIdx % 6];
+        const base = BOAT_MODELS[state.selectedBoatIdx].dmg + mod.bonusDmg;
+        const n = boatShot++;
+        const right = new THREE.Vector3(forward.z, 0, -forward.x);
+        const shell = (m, mul, speed, rad, color, dir, spread) => {
+          const d = (dir || forward).clone(); const sp = spread === undefined ? 0.012 : spread;
+          d.x += (Math.random() - 0.5) * sp; d.z += (Math.random() - 0.5) * sp; d.normalize();
+          spawnBullet(m, d, speed, base * mul, color, rad); spawnDust(m, 0xd1d5db, 2);
+        };
+        const missile = (m, mul, color) => {
+          const d = forward.clone(); d.y = 0.08; d.normalize();
+          const bo = spawnBullet(m, d, 55, base * mul, color, 0.22);
+          bo.home = true; bo.spd = 72; bo.turn = 4.5; bo.life = 3.4; bo.trail = 0; bo.mesh.scale.set(0.6, 0.6, 2.6);
+          bo.mesh.lookAt(m.clone().add(d)); spawnDust(m, 0xe5e7eb, 3);
+        };
+        if (kind === 'hydrofoil') {
+          shell(boatLocal(n % 2 ? 0.07 : -0.07, 1.62, 2.8), 0.45, 125, 0.16, 0xfde047);
+          if (n % 6 === 5) [-1, 1].forEach(sd => [-1, 1].forEach(o => missile(boatLocal(sd * 0.95 + o * 0.09, 1.55, 1.3), 2.2, 0xef4444)));
+        } else if (kind === 'cruiser') {
+          shell(boatLocal(n % 2 ? 0.24 : -0.24, 1.92, 4.6), 1.6, 105, 0.5, 0xfb923c);
+          if (n % 4 === 3) [-1, 1].forEach(sd => missile(boatLocal(sd * 1.2, 2.1, 1.9), 3, 0xf97316));
+        } else if (kind === 'yacht') {
+          if (n % 5 === 4) shell(boatLocal(0, 1.8, 4.9), 2.6, 100, 0.8, 0xfacc15);
+          else shell(boatLocal(n % 2 ? 0.14 : -0.14, 1.8, 4.85), 1.1, 110, 0.4, 0xfde047);
+        } else if (kind === 'destroyer') {
+          shell(boatLocal(0, 1.85, 5.8), 2.1, 115, 0.55, 0xfbbf24);
+          if (n % 3 === 2) [-0.48, 0, 0.48].forEach(x => missile(boatLocal(x, 1.6, 1.5), 3, 0xef4444));
+        } else if (kind === 'catamaran') {
+          const xs = [-0.7, -0.23, 0.23, 0.7];
+          if (n % 5 === 4) xs.forEach(x => missile(boatLocal(x, 2.35, 1.8), 2.2, 0x22d3ee));
+          else missile(boatLocal(xs[n % 4], 2.35, 1.8), 2.2, 0x22d3ee);
+        } else if (kind === 'galleon') {
+          if (n % 3 === 2) {
+            [-0.5, 0.5].forEach(x => shell(boatLocal(x, 1.5, 4.45), 1.3, 95, 0.35, 0x1f2937));
+          } else {
+            const side = n % 2 ? 1 : -1;
+            const dir = right.clone().multiplyScalar(side).add(new THREE.Vector3(0, 0.07, 0)).normalize();
+            [-0.8, 0.0, 0.8, 1.4].forEach(z => shell(boatLocal(side * 2.35, 0.75, z), 1.4, 85, 0.42, 0x111827, dir, 0.05));
+          }
+        }
+        state.screenShake = Math.max(state.screenShake || 0, 0.05);
+      }
+      function damageSeaShip(sh, amount) {
+        if (sh.dead) return;
+        sh.hp -= amount;
+        const c = sh.grp.position.clone(); c.y += 1.5 * sh.scale;
+        spawnDust(c, 0xf97316, 4); spawnShockwave(c, 0xfacc15, 2.5);
+        if (sh.hp <= 0) {
+          sh.dead = true; sh.sinkT = 0;
+          spawnShockwave(c, 0xf97316, sh.scale * 3.5); spawnShockwave(c, 0xfacc15, sh.scale * 2.2); spawnDust(c, 0xf97316, 18);
+          const reward = Math.round(300 * sh.scale); state.coins += reward;
+          showToast(`💥 ${sh.kind.toUpperCase()} SUNK! +${reward} coins`); updateHud();
         }
       }
 
@@ -1019,6 +1515,11 @@
       };
 
       // Smooth Multi-Biome Heightmap (560x560m Land + Giant Open Ocean)
+      function fxRidge(x, z) {
+        let a = 0, f = 0.045, w = 1;
+        for (let o = 0; o < 4; o++) { a += w * (1 - Math.abs(Math.sin(x * f + Math.cos(z * f * 1.3 + o) * 1.7) * Math.cos(z * f * 0.9 + Math.sin(x * f * 1.1) * 1.3))); f *= 2.1; w *= 0.5; }
+        return a;
+      }
       function getTerrainHeight(x, z) {
         if (state.sector === 6) return -120;
         if (state.sector !== 0) return 0;
@@ -1055,7 +1556,7 @@
         let mtnH = 0;
         if (dMtn < 95) {
           const norm = 1 - dMtn / 95;
-          mtnH = Math.pow(norm, 1.65) * 48 + Math.sin(x * 0.14) * Math.cos(z * 0.14) * 3.5 * norm;
+          mtnH = Math.pow(norm, 1.65) * 48 + Math.sin(x * 0.14) * Math.cos(z * 0.14) * 3.5 * norm + fxRidge(x, z) * norm * 9;
         }
 
         const dVolc = Math.hypot(x + 155, z - 155);
@@ -1069,7 +1570,7 @@
         let glacierH = 0;
         if (dGlacier < 68) {
           const gNorm = 1 - dGlacier / 68;
-          glacierH = Math.pow(gNorm, 1.5) * 30 + Math.abs(Math.sin(x * 0.16)) * 3 * gNorm;
+          glacierH = Math.pow(gNorm, 1.5) * 30 + Math.abs(Math.sin(x * 0.16)) * 3 * gNorm + fxRidge(x, z) * gNorm * 4;
         }
 
         const dMesa = Math.hypot(x, z - 175);
@@ -1276,7 +1777,7 @@
         );
         m.position.copy(origin);
         levelGroup.add(m);
-        bullets.push({ mesh: m, vel: dir.clone().multiplyScalar(speed), dmg, life: 1.8 });
+        const bo = { mesh: m, vel: dir.clone().multiplyScalar(speed), dmg, life: 1.8 }; bullets.push(bo); return bo;
       }
 
       function spawnEnemyBullet(origin, dir, speed, dmg, colorHex) {
@@ -1407,7 +1908,7 @@
           horrorFlashlight.visible = true;
         } else {
           scene.background.setHex(0x0b1528);
-          scene.fog = new THREE.FogExp2(0x13233d, 0.0023);
+          scene.fog = new THREE.FogExp2(0x7389ad, 0.0016);
           hemiLight.intensity = 0.95;
           dirLight.intensity = 1.15;
           rimLight.intensity = 0.45;
@@ -1421,7 +1922,7 @@
           // ========================================================
           // SECTOR 0: 560x560 MULTI-BIOME WORLD + HUB BASE DEFENSE
           // ========================================================
-          const geo = new THREE.PlaneGeometry(560, 560, 128, 128);
+          const geo = new THREE.PlaneGeometry(560, 560, 256, 256);
           geo.rotateX(-Math.PI / 2);
           const posAttr = geo.attributes.position;
           const colors = [];
@@ -1433,17 +1934,19 @@
             const vy = getTerrainHeight(vx, vz);
             posAttr.setY(i, vy);
 
-            if (vy < -0.25) col.setHex(0x0284c7);
+            if (vy < -0.25) col.setHex(0xd8c79a).lerp(new THREE.Color(0x0b3b57), Math.min(1, -vy / 3.2));
             else if (Math.hypot(vx + 155, vz - 155) < 62) col.setHex(0x334155);
             else if (Math.hypot(vx + 150, vz + 115) < 64) col.setHex(0xe0f2fe);
             else if (Math.hypot(vx, vz - 175) < 60) col.setHex(0xd97706);
             else if (vy > 22) col.setHex(0xf8fafc);
             else if (vy > 10) col.setHex(0x64748b);
-            else col.setHex(0x16a34a);
-            colors.push(col.r, col.g, col.b);
+            else col.setHex(0x16a34a).lerp(new THREE.Color(0x4d9a3a), 0.5 + 0.5 * Math.sin(vx * 0.11) * Math.cos(vz * 0.13));
+            const nz = 0.92 + 0.16 * Math.abs(Math.sin(vx * 0.37 + vz * 0.21) * Math.cos(vz * 0.43));
+            colors.push(col.r * nz, col.g * nz, col.b * nz);
           }
           geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
           geo.computeVertexNormals();
+          fxShadeTerrain(geo);
 
           const terrainMesh = new THREE.Mesh(
             geo,
@@ -1453,12 +1956,12 @@
 
           // Giant Ocean Water Plane (2600x2600m extending far beyond the northern coastline)
           const waterPlane = new THREE.Mesh(
-            new THREE.PlaneGeometry(2600, 2600),
-            new THREE.MeshStandardMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.82, roughness: 0.14, metalness: 0.18 })
+            new THREE.PlaneGeometry(1800, 1800, 360, 360),
+            fxWaterMat
           );
           waterPlane.rotation.x = -Math.PI / 2;
           waterPlane.position.set(0, -0.35, -980);
-          levelGroup.add(waterPlane);
+          levelGroup.add(waterPlane); fxWaterMesh = waterPlane;
 
           // ========================================================
           // GIANT NORTHERN SAPPHIRE SEA — HARBOR PIER, ISLANDS & AI FLEET
@@ -1572,50 +2075,9 @@
             const shipGrp = new THREE.Group();
             shipGrp.scale.setScalar(sc.scale || 1.5);
             const isPirate = sc.kind === 'galleon';
-            const hullMat = new THREE.MeshStandardMaterial({ color: sc.col, roughness: 0.35, metalness: 0.35 });
-            const deckMat = new THREE.MeshStandardMaterial({ color: isPirate ? 0x451a03 : sc.kind === 'carrier' ? 0x1e293b : 0xf8fafc, roughness: 0.5 });
-
-            const hullLen = sc.kind === 'carrier' ? 11.5 : sc.kind === 'destroyer' ? 9.2 : 7.4;
-            const hullWid = sc.kind === 'carrier' ? 4.8 : 3.6;
-            const hull = new THREE.Mesh(new THREE.BoxGeometry(hullWid, 1.35, hullLen), hullMat);
-            hull.position.y = 0.5;
-            const bow = new THREE.Mesh(new THREE.ConeGeometry(hullWid * 0.68, 3.4, 4), hullMat);
-            bow.rotation.x = Math.PI / 2;
-            bow.rotation.y = Math.PI / 4;
-            bow.scale.set(1.0, 1.0, 0.48);
-            bow.position.set(0, 0.5, hullLen * 0.5 + 1.55);
-            shipGrp.add(hull, bow);
-
-            if (sc.kind === 'carrier') {
-              const flightDeck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.25, 13.0), deckMat);
-              flightDeck.position.set(0, 1.25, 0.4);
-              const runwayStripe = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.05, 11.8), new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-              runwayStripe.position.set(-0.4, 1.4, 0.4);
-              const islandTower = new THREE.Mesh(new THREE.BoxGeometry(1.3, 2.6, 3.0), hullMat);
-              islandTower.position.set(2.0, 2.55, -1.2);
-              shipGrp.add(flightDeck, runwayStripe, islandTower);
-            } else if (isPirate) {
-              const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.4, 2.6), deckMat);
-              cabin.position.set(0, 1.65, -1.8);
-              const mast1 = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 6.2, 8), deckMat);
-              mast1.position.set(0, 3.6, 1.2);
-              const sail1 = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.0, 0.16), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
-              sail1.position.set(0, 4.0, 1.28);
-              const mast2 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 4.8, 8), deckMat);
-              mast2.position.set(0, 3.0, -1.2);
-              const sail2 = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.2, 0.16), new THREE.MeshBasicMaterial({ color: 0xfacc15 }));
-              sail2.position.set(0, 3.3, -1.12);
-              shipGrp.add(cabin, mast1, sail1, mast2, sail2);
-            } else {
-              const lowerDeck = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.1, 4.4), deckMat);
-              lowerDeck.position.set(0, 1.55, -0.4);
-              const upperBridge = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.95, 2.2), deckMat);
-              upperBridge.position.set(0, 2.5, -0.8);
-              const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 1.8, 8), hullMat);
-              radarMast.position.set(0, 3.6, -0.9);
-              shipGrp.add(lowerDeck, upperBridge, radarMast);
-            }
-
+            const sm = buildShipModel(sc.kind, sc.col);
+            shipGrp.add(sm.mesh);
+            const hullLen = sm.L, hullWid = sm.W;
             const wake = new THREE.Mesh(
               new THREE.PlaneGeometry(hullWid * 1.1, 9.5),
               new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.58, side: THREE.DoubleSide })
@@ -1625,12 +2087,12 @@
             shipGrp.add(wake);
 
             const cap = createNuggieCharacter(NUGGIE_SKINS[isPirate ? 4 : (sIdx % NUGGIE_SKINS.length)], isPirate, 0.95);
-            cap.root.position.set(0, sc.kind === 'carrier' ? 1.45 : 1.2, 1.8);
+            cap.root.position.set(sm.capX, sm.capY, sm.capZ);
             shipGrp.add(cap.root);
 
             shipGrp.position.set(sc.x, -0.35, sc.z);
             levelGroup.add(shipGrp);
-            seaShips.push({ ...sc, pirate: isPirate, grp: shipGrp, angle: sIdx * 0.9, phase: sIdx * 1.3 });
+            seaShips.push({ ...sc, pirate: isPirate, grp: shipGrp, angle: sIdx * 0.9, phase: sIdx * 1.3, hitL: hullLen, hitW: hullWid, hp: 400 * (sc.scale || 1.5), maxHp: 400 * (sc.scale || 1.5), fireCd: 2 + Math.random() * 5, dead: false, sinkT: 0 });
           });
 
           // Animated Ocean Foam Wave Crests across the Giant Northern Sea
@@ -1814,27 +2276,7 @@
           lavaCore.position.set(-155, 21.5, 155);
           levelGroup.add(lavaCore);
 
-          for (let tIdx = 0; tIdx < 85; tIdx++) {
-            const ang = (tIdx * 2.399) % (Math.PI * 2);
-            const dist = 34 + (tIdx * 2.6) % 210;
-            const tx = Math.cos(ang) * dist;
-            const tz = Math.sin(ang) * dist;
-            const ty = getTerrainHeight(tx, tz);
-            if (ty > 0.3 && ty < 18) {
-              const isSakura = tx > 40 && tz > -30 && tz < 60;
-              const tree = new THREE.Group();
-              tree.position.set(tx, ty, tz);
-              const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.45, 3.2, 8), new THREE.MeshStandardMaterial({ color: 0x78350f }));
-              trunk.position.y = 1.6;
-              const crown = new THREE.Mesh(
-                new THREE.ConeGeometry(2.2, 4.6, 8),
-                new THREE.MeshStandardMaterial({ color: isSakura ? 0xf472b6 : 0x166534 })
-              );
-              crown.position.y = 4.5;
-              tree.add(trunk, crown);
-              levelGroup.add(tree);
-            }
-          }
+          fxBuildVegetation(levelGroup);
 
           // Living 3D Wildlife
           spawnWildlife('deer', 48, 32);
@@ -2284,7 +2726,7 @@
       window.toggleScope = function() {
         state.scoped = !state.scoped;
         document.getElementById('btn-scope').classList.toggle('active', state.scoped);
-        showToast(state.scoped ? '🔭 2.5× Scope ADS Zoom Engaged' : '🔭 Hip-Fire View');
+        showToast(state.scoped ? (canScope() ? '🔭 Scope up — wheel/Z zoom, Shift holds breath' : '🔭 Scope needs a gun on foot (Forest, Arena or Void)') : '🔭 Hip-Fire View');
       };
 
       window.unjamOrRepairGun = function() {
@@ -2343,7 +2785,7 @@
             player.root.rotation.y = Math.PI;
             camYaw = Math.PI;
           }
-          showToast(`🚤 Launched ${BOAT_MODELS[state.selectedBoatIdx].name} at Northern Harbor Pier!`);
+          showToast(`🚤 Launched ${BOAT_MODELS[state.selectedBoatIdx].name}! Weapons: ${BOAT_WEAPON_TEXT[BOAT_KINDS[state.selectedBoatIdx % 6]]}`);
         } else {
           window.exitVehicle();
           return;
@@ -2575,6 +3017,10 @@
           .addScaledVector(forward, 1.45);
 
         let aimDir = forward.clone();
+        if (SC.on && state.vehicleType === 'none') {
+          aimDir.copy(SC.dir); muzzlePos.copy(SC.eye).addScaledVector(SC.dir, 1.0);
+          SC.kick += GUN_MODELS[state.selectedGunIdx].archetype === 'sniper' ? 0.02 : 0.007;
+        }
 
         // AUTO-AIM TARGET LOCK: Strictly restricted to Gundam Mech Piloting!
         if (state.vehicleType === 'mech') {
@@ -2607,6 +3053,7 @@
           return;
         }
 
+        if (state.vehicleType === 'boat') { fireBoatWeapon(forward, mod); return; }
         // Standard On-Foot / Tank / Boat Firing with Magazine Ammo, Spread & Gun Recoil
         const gun = GUN_MODELS[state.selectedGunIdx];
         if (state.vehicleType === 'none') {
@@ -2650,7 +3097,7 @@
       window.startFiring = function() {
         isFiring = true;
         window.fireAction();
-        fireCooldown = GUN_MODELS[state.selectedGunIdx].rate;
+        fireCooldown = state.vehicleType === 'boat' ? boatRate() : GUN_MODELS[state.selectedGunIdx].rate;
       };
       window.stopFiring = function() { isFiring = false; };
 
@@ -2934,8 +3381,10 @@
           const dy = e.clientY - lastCamY;
           lastCamX = e.clientX;
           lastCamY = e.clientY;
-          camYaw -= dx * 0.0065;
-          camPitch = Math.max(0.08, Math.min(1.28, camPitch + dy * 0.0055));
+          const sm = SC.on ? Math.max(0.08, Math.tan(camera.fov * Math.PI / 360) / 0.554) : 1;
+          camYaw -= dx * 0.0065 * sm;
+          if (SC.on) SC.pitch = Math.max(-0.7, Math.min(1.0, SC.pitch - dy * 0.0055 * sm));
+          else camPitch = Math.max(0.08, Math.min(1.28, camPitch + dy * 0.0055));
         }
       });
       window.addEventListener('pointerup', (e) => {
@@ -2981,7 +3430,7 @@
             window.fireAction();
             fireCooldown = state.weaponMode === 'melee'
               ? MELEE_MODELS[state.selectedMeleeIdx].cooldown
-              : GUN_MODELS[state.selectedGunIdx].rate;
+              : (state.vehicleType === 'boat' ? boatRate() : GUN_MODELS[state.selectedGunIdx].rate);
           }
         }
 
@@ -3269,6 +3718,7 @@
           : state.vehicleType === 'boat'
           ? (inWater ? BOAT_MODELS[state.selectedBoatIdx].speed * 1.65 : 1.5)
           : (inWater ? 8.2 : 13.8);
+        if (SC.on) baseSpeed *= 0.4;
 
         const inputLen = Math.hypot(moveX, moveY);
         let targetVelX = 0;
@@ -3431,7 +3881,7 @@
           player.onGround = false;
         } else if (state.vehicleType === 'boat' && inWater) {
           const waterSurfaceY = -0.35;
-          const waveBob = Math.sin(t * 3.2) * 0.14;
+          const waveBob = fxWaveH(player.root.position.x, player.root.position.z, t);
           const targetBoatY = waterSurfaceY + waveBob;
           if (player.root.position.y <= targetBoatY + 0.15 && player.velY <= 0) {
             player.root.position.y = targetBoatY;
@@ -3446,9 +3896,20 @@
               player.onGround = true;
             }
           }
-          vehicleRig.rotation.z = Math.sin(t * 2.6) * 0.045;
-          vehicleRig.rotation.x = Math.cos(t * 2.1) * 0.03;
+          vehicleRig.rotation.z = Math.atan(fxSlope(player.root.position.x, player.root.position.z, t, Math.cos(player.root.rotation.y), -Math.sin(player.root.rotation.y)));
+          vehicleRig.rotation.x = -Math.atan(fxSlope(player.root.position.x, player.root.position.z, t, Math.sin(player.root.rotation.y), Math.cos(player.root.rotation.y)));
+          player.root.position.x += FXW.x * FXW.s * 0.1 * dt; player.root.position.z += FXW.z * FXW.s * 0.1 * dt;
+        } else if (state.vehicleType === 'none' && inWater && groundY < -0.9) {
+          const px = player.root.position.x, pz = player.root.position.z, sp = new THREE.Vector3(px, -0.3, pz);
+          const floatY = -0.35 + fxWaveH(px, pz, t) - 0.75;
+          player.velY += (floatY - player.root.position.y) * 30 * dt; player.velY *= Math.exp(-5 * dt);
+          player.root.position.y += player.velY * dt;
+          if (!fxWas) { spawnShockwave(sp, 0xe0f2fe, 7); spawnShockwave(sp, 0xbae6fd, 4); spawnDust(sp, 0xe0f2fe, 22); }
+          fxRip -= dt;
+          if (fxRip < 0 && Math.hypot(player.velX, player.velZ) > 1.5) { fxRip = 0.35; spawnShockwave(sp, 0xbae6fd, 2.5); }
+          player.onGround = true; vehicleRig.rotation.set(0, 0, 0); fxWas = true;
         } else {
+          fxWas = false;
           vehicleRig.rotation.set(0, 0, 0);
           player.velY -= 34 * dt;
           player.root.position.y += player.velY * dt;
@@ -4015,7 +4476,23 @@
         // Update Player Bullets
         bullets = bullets.filter(b => {
           b.life -= dt;
+          if (b.home) {
+            const bp = b.mesh.position, fdir = b.vel.clone().normalize();
+            let tp = null, bd = 120;
+            const consider = (q) => { const d = q.distanceTo(bp); if (d < bd && q.clone().sub(bp).normalize().dot(fdir) > 0.3) { bd = d; tp = q; } };
+            enemies.forEach(en => { if (en.hp > 0) consider(en.root.position.clone().add(new THREE.Vector3(0, 1.1, 0))); });
+            seaShips.forEach(sh => { if (!sh.dead) consider(sh.grp.position.clone().add(new THREE.Vector3(0, 1.8 * sh.scale, 0))); });
+            if (tp) b.vel.lerp(tp.sub(bp).normalize().multiplyScalar(b.spd), Math.min(1, b.turn * dt));
+            b.vel.setLength(b.spd);
+            b.mesh.lookAt(bp.clone().add(b.vel));
+            b.trail -= dt; if (b.trail <= 0) { b.trail = 0.05; spawnDust(bp, 0xe5e7eb, 1); }
+          } else {
+          b.vel.x += FXW.x * FXW.s * 0.2 * dt; b.vel.z += FXW.z * FXW.s * 0.2 * dt;
+          }
           b.mesh.position.addScaledVector(b.vel, dt);
+          if (state.sector === 0 && b.mesh.position.y <= -0.35 + fxWaveH(b.mesh.position.x, b.mesh.position.z, t) && b.mesh.position.y > -3) {
+            spawnShockwave(b.mesh.position, 0xe0f2fe, 2.5); spawnDust(b.mesh.position, 0xe0f2fe, 4); levelGroup.remove(b.mesh); return false;
+          }
           const gY = getTerrainHeight(b.mesh.position.x, b.mesh.position.z);
           if (b.mesh.position.y <= gY || b.life <= 0) {
             spawnShockwave(b.mesh.position, 0xfacc15, 2.5);
@@ -4028,6 +4505,14 @@
               damageEnemy(en, b.dmg);
               levelGroup.remove(b.mesh);
               return false;
+            }
+          }
+          for (let i = 0; i < seaShips.length; i++) {
+            const sh = seaShips[i]; if (sh.dead) continue;
+            const dx = b.mesh.position.x - sh.grp.position.x, dz = b.mesh.position.z - sh.grp.position.z, ry = sh.grp.rotation.y;
+            const lx = dx * Math.cos(ry) - dz * Math.sin(ry), lz = dx * Math.sin(ry) + dz * Math.cos(ry);
+            if (Math.abs(lx) < sh.hitW * 0.55 * sh.scale && Math.abs(lz) < (sh.hitL * 0.5 + 1) * sh.scale && b.mesh.position.y > -1 && b.mesh.position.y < 8 * sh.scale) {
+              damageSeaShip(sh, b.dmg); levelGroup.remove(b.mesh); return false;
             }
           }
           return true;
@@ -4123,15 +4608,21 @@
         });
         seaWaves.forEach(sw => {
           if (sw.isFoam) {
-            sw.mesh.position.z += dt * 3.2;
+            sw.mesh.position.z += 0;
             if (sw.mesh.position.z > -165) sw.mesh.position.z = -680;
             sw.mesh.material.opacity = 0.35 + Math.abs(Math.sin(t * 2.2 + sw.phase)) * 0.45;
           } else {
-            sw.mesh.position.y = sw.baseY + Math.sin(t * 3.0 + sw.phase) * 0.22;
+            sw.mesh.position.y = sw.baseY + fxWaveH(sw.mesh.position.x, sw.mesh.position.z, t);
             sw.mesh.rotation.z = Math.sin(t * 2.5 + sw.phase) * 0.12;
           }
         });
         seaShips.forEach(sh => {
+          if (sh.dead) {
+            sh.sinkT += dt; sh.grp.position.y -= dt * (0.6 + sh.sinkT * 0.8); sh.grp.rotation.z += dt * 0.18;
+            if (sh.sinkT > 7) sh.grp.visible = false;
+            else if (Math.random() < 0.08) spawnDust(sh.grp.position.clone().add(new THREE.Vector3(0, sh.scale, 0)), 0x374151, 1);
+            return;
+          }
           sh.angle += sh.speed * dt;
           const prevX = sh.grp.position.x;
           const prevZ = sh.grp.position.z;
@@ -4139,9 +4630,20 @@
           const nz = sh.z + Math.sin(sh.angle) * sh.radZ;
           sh.grp.position.x = nx;
           sh.grp.position.z = nz;
-          sh.grp.position.y = -0.35 + Math.sin(t * 2.6 + sh.phase) * 0.18;
+          sh.grp.position.y = -0.35 + fxWaveH(nx, nz, t);
           sh.grp.rotation.y = Math.atan2(nx - prevX, nz - prevZ);
-          sh.grp.rotation.z = Math.sin(t * 2.1 + sh.phase) * 0.05;
+          sh.grp.rotation.z = Math.atan(fxSlope(nx, nz, t, Math.cos(sh.grp.rotation.y), -Math.sin(sh.grp.rotation.y)));
+          if (state.vehicleType === 'boat' && state.sector === 0 && sh.kind !== 'yacht') {
+            const pp = player.root.position;
+            sh.fireCd -= dt;
+            if (sh.fireCd <= 0 && Math.hypot(pp.x - nx, pp.z - nz) < 95) {
+              sh.fireCd = 3.5 + Math.random() * 3;
+              const o = sh.grp.position.clone().add(new THREE.Vector3(0, 2.2 * sh.scale, 0));
+              const aim = pp.clone().add(new THREE.Vector3(0, 1.1, 0)).sub(o).normalize();
+              aim.x += (Math.random() - 0.5) * 0.05; aim.z += (Math.random() - 0.5) * 0.05; aim.normalize();
+              spawnEnemyBullet(o, aim, 46, 6 + sh.scale * 2.5, 0xf97316); spawnDust(o, 0xfacc15, 3);
+            }
+          }
         });
         beaconBeams.forEach(b => { b.rotation.y += dt * 0.6; });
 
@@ -4195,11 +4697,10 @@
           desiredCam.y += (Math.random() - 0.5) * state.screenShake * 2.2;
         }
 
-        camera.position.lerp(desiredCam, 12 * dt);
-        camera.lookAt(focusTarget);
+        scopeUpdate(dt, t, desiredCam, focusTarget);
 
-        const targetFov = state.scoped
-          ? 36
+        const targetFov = SC.on
+          ? scopeFov()
           : (state.sector === 2 && racingState.boostTimer > 0)
           ? 74
           : (state.vehicleType === 'mech' && state.mechFlying)
@@ -4210,6 +4711,45 @@
           camera.updateProjectionMatrix();
         }
 
+        // FX: follow-camera sky/sun, following shadow frustum, planar water reflection
+        skyDome.position.set(camera.position.x, 0, camera.position.z);
+        fxSkyMat.uniforms.time.value = t; fxWaterMat.uniforms.time.value = t; fxWind.value = t;
+        FXW.a = 0.6 + 0.5 * Math.sin(t * 0.03) + 0.2 * Math.sin(t * 0.11);
+        FXW.s = Math.max(1.5, 5 + 2.5 * Math.sin(t * 0.07) + 1.5 * Math.sin(t * 0.31 + 1) + 2.5 * Math.max(0, Math.sin(t * 0.9 + Math.sin(t * 0.17) * 3)));
+        FXW.x = Math.sin(FXW.a); FXW.z = -Math.cos(FXW.a);
+        fxWindU.value.set(FXW.x, FXW.z, FXW.s / 6); fxWaterMat.uniforms.amp.value = fxAmp();
+        if (fxWaterMesh) { fxWaterMesh.position.x = Math.round(camera.position.x / 5) * 5; fxWaterMesh.position.z = Math.round(camera.position.z / 5) * 5; }
+        fxLeaves.visible = state.sector === 0 || state.sector === 1; fxLeaves.position.copy(player.root.position);
+        if (fxLeaves.visible) {
+          for (let i = 0; i < FXL; i++) {
+            const k = i * 3, sp = FXW.s * (0.9 + fxH(i, 35) * 0.5);
+            fxLeafPos[k] += (FXW.x * sp + Math.sin(t * 3 + i) * 0.8) * dt; fxLeafPos[k + 2] += (FXW.z * sp + Math.cos(t * 2.4 + i) * 0.8) * dt;
+            fxLeafPos[k + 1] += Math.sin(t * 2 + i * 1.7) * 0.6 * dt;
+            if (fxLeafPos[k] > 55) fxLeafPos[k] -= 110; else if (fxLeafPos[k] < -55) fxLeafPos[k] += 110;
+            if (fxLeafPos[k + 2] > 55) fxLeafPos[k + 2] -= 110; else if (fxLeafPos[k + 2] < -55) fxLeafPos[k + 2] += 110;
+          }
+          fxLeafGeo.attributes.position.needsUpdate = true;
+        }
+        if (fxN % 20 === 0) fxWindPill.textContent = '💨 ' + FXW.s.toFixed(0) + ' m/s → ' + ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][(Math.round(Math.atan2(FXW.x, -FXW.z) * 4 / Math.PI) + 8) % 8];
+        sunDisc.position.copy(camera.position).addScaledVector(SUN_DIR, 380); sunHalo.position.copy(sunDisc.position);
+        dirLight.position.copy(player.root.position).add(SUN_OFF); dirLight.target.position.copy(player.root.position);
+        if ((fxN++ % 30) === 0) fxFlag();
+        if (state.sector === 0 && fxWaterMesh && fxWaterMesh.parent) {
+          try {
+            camera.updateMatrixWorld();
+            const wy = -0.35, cp = camera.position, f = new THREE.Vector3();
+            camera.getWorldDirection(f);
+            const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion); up.y *= -1;
+            rcam.position.set(cp.x, 2 * wy - cp.y, cp.z); rcam.up.copy(up);
+            rcam.lookAt(cp.x + f.x, 2 * wy - (cp.y + f.y), cp.z + f.z);
+            rcam.projectionMatrix.copy(camera.projectionMatrix); rcam.updateMatrixWorld();
+            fxWaterMat.uniforms.tMat.value.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1)
+              .multiply(rcam.projectionMatrix).multiply(rcam.matrixWorldInverse);
+            fxWaterMesh.visible = false; renderer.shadowMap.autoUpdate = false;
+            renderer.setRenderTarget(rRT); renderer.clear(); renderer.render(scene, rcam); renderer.setRenderTarget(null);
+          } catch (e) { renderer.setRenderTarget(null); }
+          fxWaterMesh.visible = true; renderer.shadowMap.autoUpdate = true;
+        }
         renderer.render(scene, camera);
 
         // Project 3D-to-2D Floating Labels for Central Camp Hub Tycoon Pads & Collector
@@ -4258,9 +4798,14 @@
         const h = window.innerHeight || 600;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
-        renderer.setSize(w, h);
+        renderer.setSize(w, h); drawScope();
       });
 
+      drawScope();
+      canvas.addEventListener('wheel', e => { if (SC.on) { e.preventDefault(); scopeStep(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+      canvas.addEventListener('contextmenu', e => e.preventDefault());
+      canvas.addEventListener('pointerdown', e => { if (e.button === 2) toggleScope(); });
+      window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'z' && SC.on) scopeStep(SC.zi >= SC.mags.length - 1 ? -9 : 1); });
       buildSector(0);
       animate();
     });

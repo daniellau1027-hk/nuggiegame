@@ -2,9 +2,9 @@
 name: Deploy static content to Pages
 
 on:
-  # Runs on pushes targeting the default branch
+  # Deploy updates from the main branch and the active feature branch.
   push:
-    branches: ["main"]
+    branches: ["main", "feature/modular-game-structure"]
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:

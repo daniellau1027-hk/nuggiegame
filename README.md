@@ -52,7 +52,7 @@ node --check js/game.js
 
 ## GitHub Pages
 
-The Pages workflow deploys on pushes to `main` and can also be started manually from the Actions tab. In the repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions**. Feature-branch pushes do not replace the live site; merge changes into `main` to publish them.
+The Pages workflow deploys on pushes to `main` and `feature/modular-game-structure`, and can also be started manually from the Actions tab. Both branches deploy to the same live Pages site, so pushing either branch updates the published game. In the repository settings, set **Pages → Build and deployment → Source** to **GitHub Actions**.
 
 ## Guidance for AI coding assistants
 

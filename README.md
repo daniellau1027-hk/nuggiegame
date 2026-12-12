@@ -9,9 +9,11 @@ A browser-based 3D game built with HTML, CSS, JavaScript, and Three.js. The proj
 | `index.html` | Page structure, game HUD, menus, and the script/style references. This is the canonical HTML entry point. |
 | `css/game.css` | Local game layout, HUD, controls, and modal styling. |
 | `js/game.js` | Game logic, Three.js scene, world/sector construction, input, UI actions, and the animation loop. |
+| `archive/nuggie game 2.html` | Unchanged snapshot of the updated standalone HTML used to sync the current project files. |
 | `.github/workflows/static.yml` | Publishes the site to GitHub Pages when changes are pushed to `main`. |
 
 The workflow publishes `index.html` as both the site homepage and `nuggie.html`, so existing links to the old game URL continue to work. It also copies the `css/` and `js/` folders into the Pages artifact.
+The standalone source snapshot is kept in `archive/`; the playable version is maintained in `index.html`, `css/game.css`, and `js/game.js`.
 
 ## Run locally
 

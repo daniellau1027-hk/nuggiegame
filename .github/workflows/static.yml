@@ -36,8 +36,9 @@ jobs:
       - name: Prepare site files
         run: |
           mkdir -p _site
-          cp nuggie.html _site/index.html
-          cp nuggie.html _site/nuggie.html
+          cp index.html _site/index.html
+          cp index.html _site/nuggie.html
+          cp -R css js _site/
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

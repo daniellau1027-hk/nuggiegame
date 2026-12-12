@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NUGGIES: Deadliest Species on Earth — PS5 Edition 3D Demo</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/game.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="tycoon-overlay"></div>
+
+  <!-- TOP HUD BAR -->
+  <div id="top-hud">
+    <div class="hud-row">
+      <span id="hud-sector" class="pill" style="border-color:#facc15;color:#fde047;">FOREST &amp; CASTLE</span>
+      <span id="hud-coins" class="pill">🪙 25,000</span>
+      <span id="hud-hp" class="pill" style="color:#fda4af;">❤️ 500 HP</span>
+      <span id="hud-gun" class="pill">🔫 Ammo: 30/30 • 100%</span>
+      <span id="hud-progress" class="pill">🏔️ Central Camp Hub (1/38) • 🧩 0/3 • 📦 0/12</span>
+    </div>
+    <div class="hud-row" id="sector-bar">
+      <button class="ui-btn active" onclick="switchSector(0)">1. Forest &amp; Castle</button>
+      <button class="ui-btn" onclick="switchSector(1)">2. Combat</button>
+      <button class="ui-btn" onclick="switchSector(2)">3. Racing</button>
+      <button class="ui-btn" onclick="switchSector(3)">4. Haunted</button>
+      <button class="ui-btn" onclick="switchSector(4)">5. FIFA</button>
+      <button class="ui-btn" onclick="switchSector(5)">6. Abyss</button>
+      <button class="ui-btn" onclick="switchSector(6)">7. Parkour</button>
+    </div>
+    <div class="hud-row">
+      <button class="ui-btn" onclick="openShopModal('guns')">🔫 Gun &amp; Melee Shop</button>
+      <button class="ui-btn" onclick="openBoutiqueModal('skins')">🎨 Skin Shop (24)</button>
+      <button class="ui-btn" onclick="openBoutiqueModal('drip')">👑 Drip Shop (24)</button>
+      <button class="ui-btn" onclick="openShopModal('tanks')">🚜 Tank Shop (55)</button>
+      <button class="ui-btn" onclick="openShopModal('mechs')">🤖 Gundam Mechs (20)</button>
+      <button class="ui-btn" onclick="openShopModal('boats')">🚤 Boat Yard (18)</button>
+      <button class="ui-btn" onclick="openBoutiqueModal('emotes')">💃 Emote Shop (16)</button>
+      <button class="ui-btn" onclick="toggleVehicle()">🚙 Cycle Ride</button>
+      <button class="ui-btn" id="btn-cam" onclick="cycleCameraMode()">🎥 Cam: 3rd-Person</button>
+      <button class="ui-btn" onclick="openTheatreCinema()">🎬 Cinema</button>
+    </div>
+  </div>
+
+  <!-- BOSS HEALTH BAR -->
+  <div id="boss-hud">
+    <div id="boss-name" class="text-xs font-black tracking-wider text-rose-300 uppercase">BOSS</div>
+    <div id="boss-bar-wrap"><div id="boss-bar-fill"></div></div>
+  </div>
+
+  <!-- TOAST MESSAGE -->
+  <div id="toast">Welcome to NUGGIES: Deadliest Species on Earth!</div>
+
+  <!-- LEFT VIRTUAL JOYSTICK -->
+  <div id="joy-zone"><div id="joy-knob"></div></div>
+
+  <!-- BOTTOM TACTICAL BAR -->
+  <div id="bottom-hud">
+    <button class="ui-btn active" id="btn-weapon-label" onclick="toggleWeaponMode()">🔫 Golden Nugget Blaster</button>
+    <button class="ui-btn" id="btn-scope" onclick="toggleScope()">🔭 Scope ADS [V]</button>
+    <button class="ui-btn" onclick="unjamOrRepairGun()">🔄 Reload &amp; Tune [R]</button>
+    <button class="ui-btn" onclick="togglePocketNuggie()">🐣 Pocket Nuggie</button>
+    <button class="ui-btn" onclick="triggerEmote(state.selectedEmoteIdx)">💃 Dance [G]</button>
+  </div>
+
+  <!-- STANDARD RIGHT ACTION ORBS -->
+  <div id="right-actions">
+    <button id="btn-hell" class="action-orb" style="background:linear-gradient(135deg,#f59e0b,#b45309);"
+            onpointerdown="event.preventDefault(); triggerHellSender()">💥<br>30-30-30</button>
+    <button id="btn-fire" class="action-orb" style="background:linear-gradient(135deg,#ef4444,#b91c1c);"
+            onpointerdown="event.preventDefault(); startFiring()" onpointerup="stopFiring()" onpointercancel="stopFiring()" onpointerleave="stopFiring()">🔥<br>FIRE</button>
+    <button id="btn-erase" class="action-orb" style="background:linear-gradient(135deg,#8b5cf6,#5b21b6);"
+            onpointerdown="event.preventDefault(); triggerEraseAbility()">🌀<br>ERASE</button>
+    <button id="btn-jump" class="action-orb" style="background:linear-gradient(135deg,#3b82f6,#1d4ed8);"
+            onpointerdown="event.preventDefault(); triggerJump()">⬆️<br>JUMP</button>
+  </div>
+
+  <!-- GUNDAM MECH TACTICAL HUD (Shown when Piloting a Mech) -->
+  <div id="mech-actions">
+    <button id="btn-mech-fly" class="action-orb" style="background:linear-gradient(135deg,#06b6d4,#0369a1);"
+            onpointerdown="event.preventDefault(); toggleMechFly()">🚀<br>FLY</button>
+    <button id="btn-mech-shoot" class="action-orb" style="background:linear-gradient(135deg,#ef4444,#991b1b);"
+            onpointerdown="event.preventDefault(); startFiring()" onpointerup="stopFiring()" onpointercancel="stopFiring()" onpointerleave="stopFiring()">🔥<br>SHOOT</button>
+    <button id="btn-mech-bomb" class="action-orb" style="background:linear-gradient(135deg,#f97316,#9a3412);"
+            onpointerdown="event.preventDefault(); triggerMechBomb()">💣<br>BOMB</button>
+    <button id="btn-mech-blade" class="action-orb" style="background:linear-gradient(135deg,#ec4899,#86198f);"
+            onpointerdown="event.preventDefault(); triggerMechBlade()">⚔️<br>BLADE</button>
+    <button id="btn-mech-exit" class="action-orb" style="grid-column: span 2; width: 138px; height: 40px; border-radius: 999px; background:linear-gradient(135deg,#334155,#0f172a);"
+            onpointerdown="event.preventDefault(); exitVehicle()">🥾 EXIT MECH</button>
+  </div>
+
+  <div id="scope"><canvas id="scope-cv"></canvas><div id="scope-ro"><span id="ro-z"></span><span id="ro-r"></span><span id="ro-e"></span></div></div>
+  <div class="scope-ctl">
+    <button class="ui-btn" onclick="scopeStep(1)">＋ Zoom</button>
+    <button class="ui-btn" onclick="scopeStep(-1)">－ Zoom</button>
+    <button class="ui-btn" id="btn-breath" onpointerdown="event.preventDefault();scopeHold(true)" onpointerup="scopeHold(false)" onpointerleave="scopeHold(false)" onpointercancel="scopeHold(false)">🫁 Hold breath [Shift]</button>
+  </div>
+
+  <!-- ARMORY / VEHICLE SHOP MODAL -->
+  <div id="shop-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('shop-modal')">
+    <div class="modal-card">
+      <div class="flex items-center justify-between mb-3">
+        <h2 id="shop-title" class="text-lg font-black text-amber-300">Armory &amp; Hangar</h2>
+        <button class="ui-btn" onclick="closeModal('shop-modal')">✖ Close</button>
+      </div>
+      <div class="flex flex-wrap gap-2 mb-3">
+        <button class="ui-btn" onclick="renderShopTab('guns')">🔫 Guns (130)</button>
+        <button class="ui-btn" onclick="renderShopTab('melee')">⚔️ Melee (22)</button>
+        <button class="ui-btn" onclick="renderShopTab('mods')">🧪 Visual Mods (24)</button>
+        <button class="ui-btn" onclick="renderShopTab('tanks')">🚜 Tanks (55)</button>
+        <button class="ui-btn" onclick="renderShopTab('mechs')">🤖 Gundam Mechs (20)</button>
+        <button class="ui-btn" onclick="renderShopTab('boats')">🚤 Boats (18)</button>
+      </div>
+      <div id="shop-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+    </div>
+  </div>
+
+  <!-- BOUTIQUE / SKIN / DRIP / EMOTE MODAL -->
+  <div id="boutique-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('boutique-modal')">
+    <div class="modal-card">
+      <div class="flex items-center justify-between mb-3">
+        <h2 id="boutique-title" class="text-lg font-black text-pink-300">Nuggie Style Boutique</h2>
+        <button class="ui-btn" onclick="closeModal('boutique-modal')">✖ Close</button>
+      </div>
+      <div class="flex flex-wrap gap-2 mb-3">
+        <button class="ui-btn" onclick="renderBoutiqueTab('skins')">🎨 Skins (24)</button>
+        <button class="ui-btn" onclick="renderBoutiqueTab('drip')">👑 Drip &amp; Toppers (24)</button>
+        <button class="ui-btn" onclick="renderBoutiqueTab('emotes')">💃 Emotes (16)</button>
+      </div>
+      <div id="boutique-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+    </div>
+  </div>
+
+  <!-- CINEMA THEATRE MODAL -->
+  <div id="cinema-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('cinema-modal')">
+    <div class="modal-card text-center">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-lg font-black text-amber-300">🎬 Nuggie Cinema Theatre</h2>
+        <button class="ui-btn" onclick="closeModal('cinema-modal')">✖ Close</button>
+      </div>
+      <p id="cinema-screen-text" class="text-sm text-slate-200 bg-slate-900/90 p-4 rounded-xl border border-amber-400/30 mb-3">
+        Now Showing: "NUGGIES: Deadliest Species on Earth" — Act I: Rise of the Golden Nugget!
+      </p>
+      <div class="flex justify-center gap-2">
+        <button class="ui-btn" onclick="throwPopcorn()">🍿 Throw Popcorn (+100 Coins)</button>
+        <button class="ui-btn" onclick="nextCinemaAct()">🎞️ Next Movie Scene</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./js/game.js"></script>
+</body>
+</html>

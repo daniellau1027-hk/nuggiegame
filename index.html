@@ -62,37 +62,51 @@
   <div id="tycoon-overlay"></div>
 
   <div id="top-hud" aria-label="Game status">
-    <div class="hud-stat"><span class="stat-label">HP</span><span id="hud-hp">500</span></div>
-    <div class="hud-stat"><span class="stat-label">COINS</span><span id="hud-coins">25,000</span></div>
-    <div class="hud-stat"><span class="stat-label">CORE</span><span id="hud-core">1000/1000</span></div>
-    <div class="hud-stat"><span class="stat-label">POWER</span><span id="hud-power">0/100 MW</span></div>
-    <div class="hud-stat"><span class="stat-label">AMMO</span><span id="hud-gun">30/30 • 100%</span></div>
+    <div class="hud-stat" data-hud="hp"><span class="stat-label">HP</span><span id="hud-hp">500</span></div>
+    <div class="hud-stat" data-hud="coins"><span class="stat-label">COINS</span><span id="hud-coins">500</span></div>
+    <div class="hud-stat" data-hud="core"><span class="stat-label">CORE</span><span id="hud-core">1000/1000</span></div>
+    <div class="hud-stat" data-hud="power"><span class="stat-label">POWER</span><span id="hud-power">0/100 MW</span></div>
+    <div class="hud-stat" data-hud="gun"><span class="stat-label">AMMO</span><span id="hud-gun">30/30</span></div>
+  </div>
+
+  <!-- CURRENT GOAL / MODE HUD PILL -->
+  <div id="goal-hud-wrap" aria-live="polite">
+    <button id="goal-hud-pill" type="button" onclick="window.NUGGIE_STORY && NUGGIE_STORY.onGoalPillClick()">
+      <span id="goal-mode-tag">STORY</span>
+      <span id="goal-text">Loading adventure...</span>
+      <span id="goal-threat-tag">Threat 1</span>
+    </button>
   </div>
 
   <nav id="game-menu-icons" aria-label="Game menus">
-    <button class="menu-icon" type="button" aria-label="Open maps" aria-controls="maps-drawer" aria-expanded="false" onclick="openGameDrawer('maps')">🗺️</button>
-    <button class="menu-icon" type="button" aria-label="Open shops" aria-controls="shops-drawer" aria-expanded="false" onclick="openGameDrawer('shops')">🛒</button>
-    <button class="menu-icon" type="button" aria-label="Open settings and more" aria-controls="more-drawer" aria-expanded="false" onclick="openGameDrawer('more')">☰</button>
+    <button class="menu-icon" id="btn-mode-hub" type="button" title="Story Journal / Sandbox (J)" aria-label="Story journal or sandbox" onclick="window.NUGGIE_STORY && NUGGIE_STORY.openPrimaryPanel()">📖</button>
+    <button class="menu-icon" type="button" title="Controls & Help (H)" aria-label="Controls and help" onclick="openControlsModal()">🎮</button>
+    <button class="menu-icon" type="button" title="Maps (M)" aria-label="Open maps" aria-controls="maps-drawer" aria-expanded="false" onclick="openGameDrawer('maps')">🗺️</button>
+    <button class="menu-icon" type="button" title="Shops (B)" aria-label="Open shops" aria-controls="shops-drawer" aria-expanded="false" onclick="openGameDrawer('shops')">🛒</button>
+    <button class="menu-icon" type="button" title="Settings & More" aria-label="Open settings and more" aria-controls="more-drawer" aria-expanded="false" onclick="openGameDrawer('more')">☰</button>
   </nav>
 
   <div id="game-menu-overlay" aria-hidden="true" onclick="if(event.target===this)closeGameDrawer()">
     <section id="maps-drawer" class="game-drawer" role="dialog" aria-modal="true" aria-labelledby="maps-title" hidden>
       <header class="drawer-header"><div><span class="drawer-kicker">WORLD SELECT</span><h2 id="maps-title">Maps</h2></div><button class="drawer-close" type="button" aria-label="Close maps" onclick="closeGameDrawer()">✕</button></header>
       <div class="drawer-current"><span id="hud-sector">FOREST &amp; CASTLE</span><span id="hud-progress">Central Camp Hub</span></div>
-      <div id="sector-bar" class="drawer-grid">
-        <button class="drawer-item active" onclick="switchSector(0);closeGameDrawer()">1 · Forest &amp; Castle</button>
-        <button class="drawer-item" onclick="switchSector(1);closeGameDrawer()">2 · Combat</button>
-        <button class="drawer-item" onclick="switchSector(2);closeGameDrawer()">3 · Racing</button>
-        <button class="drawer-item" onclick="switchSector(3);closeGameDrawer()">4 · Haunted</button>
-        <button class="drawer-item" onclick="switchSector(4);closeGameDrawer()">5 · FIFA</button>
-        <button class="drawer-item" onclick="switchSector(5);closeGameDrawer()">6 · Abyss</button>
-        <button class="drawer-item" onclick="switchSector(6);closeGameDrawer()">7 · Parkour</button>
-        <button class="drawer-item" onclick="switchSector(7);closeGameDrawer()">8 · Death Garden</button>
-        <button class="drawer-item" onclick="switchSector(8);closeGameDrawer()">9 · Carnival</button>
-        <button class="drawer-item" onclick="switchSector(9);closeGameDrawer()">10 · Kaiju</button>
-        <button class="drawer-item" onclick="switchSector(10);closeGameDrawer()">11 · Sky Train</button>
-        <button class="drawer-item" onclick="switchSector(11);closeGameDrawer()">12 · Mirror</button>
+      <div id="maps-mode-toggles" class="drawer-tools">
+        <button class="drawer-item" id="btn-hard-mode" type="button" onclick="window.NUGGIE_STORY && NUGGIE_STORY.toggleHardMode()">🔥 Hard Mode: OFF (3★)</button>
+        <button class="drawer-item" id="btn-nightmare-toggle" type="button" style="display:none" onclick="window.NUGGIE_STORY && NUGGIE_STORY.toggleFreeNightmare()">🌑 Nightmare Mode: OFF</button>
       </div>
+      <div class="drawer-section" style="margin-top:8px">
+        <h3>📖 Story &amp; Bosses</h3>
+        <div id="sector-bar-story" class="drawer-grid"></div>
+      </div>
+      <div class="drawer-section">
+        <h3>🎮 Party Minigames</h3>
+        <div id="sector-bar-party" class="drawer-grid"></div>
+      </div>
+      <div class="drawer-section">
+        <h3>🔥 Arcade &amp; Boss Rush</h3>
+        <div id="sector-bar-arcade" class="drawer-grid"></div>
+      </div>
+      <div id="sector-bar" hidden></div>
     </section>
 
     <section id="shops-drawer" class="game-drawer" role="dialog" aria-modal="true" aria-labelledby="shops-title" hidden>
@@ -111,24 +125,30 @@
 
     <section id="more-drawer" class="game-drawer" role="dialog" aria-modal="true" aria-labelledby="more-title" hidden>
       <header class="drawer-header"><div><span class="drawer-kicker">GAME OPTIONS</span><h2 id="more-title">Settings / More</h2></div><button class="drawer-close" type="button" aria-label="Close settings" onclick="closeGameDrawer()">✕</button></header>
-      <div class="drawer-section"><h3>Settings &amp; records</h3><div class="drawer-grid">
+      <div class="drawer-section"><h3>Game Mode &amp; Settings</h3><div class="drawer-grid">
+        <button class="drawer-item" id="btn-switch-mode" onclick="closeGameDrawer();window.NUGGIE_STORY && NUGGIE_STORY.openModeSelector()">🔀 Switch Story / Free Mode</button>
+        <button class="drawer-item" onclick="closeGameDrawer();openControlsModal()">🎮 Controls &amp; Aim</button>
         <button class="drawer-item" id="btn-cam" onclick="cycleCameraMode()">🎥 Camera: 3rd-Person</button>
-        <button class="drawer-item" id="btn-gfx" onclick="cycleGraphics()">🎮 Graphics: PS5 Ultra</button>
-        <button class="drawer-item" onclick="openTheatreCinema();closeGameDrawer()">🎬 Cinema</button>
-        <button class="drawer-item" onclick="META.openVault();closeGameDrawer()">🏛️ Vault</button>
-        <button class="drawer-item" onclick="META.openRelicMenu();closeGameDrawer()">🎲 Relic Run</button>
-        <button class="drawer-item" onclick="openReplay();closeGameDrawer()">🎞️ Replay</button>
+        <button class="drawer-item" id="btn-gfx" onclick="cycleGraphics()">🎮 Graphics: 60FPS</button>
         <button class="drawer-item" id="btn-radio" onclick="META.toggleRadio()">📻 Radio: On</button>
-        <button class="drawer-item" onclick="META.openRecords();closeGameDrawer()">📜 Records</button>
-        <button class="drawer-item" id="btn-nova" onclick="UPG.nova();closeGameDrawer()">💥 Nova Burst</button>
-        <button class="drawer-item" onclick="toggleVehicle()">🚜 Tank / 🤖 Mech Ride</button>
-        <button class="drawer-item" id="btn-hell" onclick="triggerHellSender()">💥 30-30-30</button>
+        <button class="drawer-item" id="btn-jumpscare-comfort" onclick="window.NUGGIE_STORY && NUGGIE_STORY.toggleReduceJumpscares()">🛡️ Reduce Jumpscares: OFF</button>
+        <button class="drawer-item" onclick="closeGameDrawer();window.NUGGIE_STORY && NUGGIE_STORY.replayTips()">💡 Replay Tips</button>
+        <button class="drawer-item" onclick="toggleVehicle();closeGameDrawer()">🚜 Tank / 🤖 Mech Ride</button>
       </div></div>
-      <div class="drawer-section"><h3>Quick actions</h3><div id="more-quick-actions" class="drawer-grid">
+      <div class="drawer-section"><h3>Companion &amp; Quick Actions</h3><div id="more-quick-actions" class="drawer-grid">
         <button class="drawer-item active" id="btn-weapon-label" onclick="toggleWeaponMode()">🔫 Golden Nugget Blaster</button>
         <button class="drawer-item" onclick="togglePocketNuggie()">🐣 Pocket Nuggie</button>
-        <button class="drawer-item" onclick="triggerEmote(state.selectedEmoteIdx)">💃 Dance</button>
+        <button class="drawer-item" onclick="triggerEmote(state.selectedEmoteIdx);closeGameDrawer()">💃 Dance</button>
       </div></div>
+      <details class="drawer-extras">
+        <summary>🧰 Extras (Replay, Relic Runs, Records &amp; Cinema)</summary>
+        <div class="drawer-grid" style="margin-top:10px">
+          <button class="drawer-item" onclick="openTheatreCinema();closeGameDrawer()">🎬 Cinema</button>
+          <button class="drawer-item" onclick="META.openRelicMenu();closeGameDrawer()">🎲 Relic Run</button>
+          <button class="drawer-item" onclick="openReplay();closeGameDrawer()">🎞️ Replay Studio</button>
+          <button class="drawer-item" onclick="META.openRecords();closeGameDrawer()">📜 Records</button>
+        </div>
+      </details>
       <div id="settings-tools" class="drawer-tools"></div>
     </section>
   </div>
@@ -161,7 +181,13 @@
   <!-- TOAST MESSAGE -->
   <div id="toast">Welcome to NUGGIES: Deadliest Species on Earth!</div>
 
-  <!-- LEFT VIRTUAL JOYSTICK -->
+  <!-- CENTER CROSSHAIR & DESKTOP CONTROL HINT BAR -->
+  <div id="crosshair" aria-hidden="true"><i></i><b></b></div>
+  <div id="lock-hint" aria-hidden="true">🖱️ Click screen to Aim &amp; Shoot • <b>ESC</b> for cursor • <b>H</b> Controls</div>
+  <div id="pc-control-bar" aria-label="Keyboard controls"></div>
+
+  <!-- FLOATING LEFT VIRTUAL JOYSTICK -->
+  <div id="joy-touch-pad" aria-hidden="true"></div>
   <div id="joy-zone"><div id="joy-knob"></div></div>
 
   <div id="right-actions">
@@ -169,14 +195,19 @@
     <button id="btn-jump" class="action-orb" aria-label="Jump" style="background:linear-gradient(135deg,#3b82f6,#1d4ed8);"
             onpointerdown="event.preventDefault(); triggerJump()">⬆️<br>JUMP</button>
     <button id="btn-reload" class="action-orb" aria-label="Reload" onclick="unjamOrRepairGun()">🔄<br>RELOAD</button>
+    <button id="btn-swap" class="action-orb" aria-label="Switch Gun or Melee" style="background:linear-gradient(135deg,#0f766e,#115e59);"
+            onpointerdown="event.preventDefault(); toggleWeaponMode()">⚔️<br>SWAP</button>
+    <button id="btn-sprint" class="action-orb" aria-label="Sprint or Drift" style="background:linear-gradient(135deg,#0284c7,#0369a1);display:none;"
+            onpointerdown="event.preventDefault(); setTouchSprint(true)" onpointerup="setTouchSprint(false)" onpointercancel="setTouchSprint(false)" onpointerleave="setTouchSprint(false)">💨<br>SPRINT</button>
     <button id="btn-erase" class="action-orb" aria-label="Use ability" style="background:linear-gradient(135deg,#8b5cf6,#5b21b6);"
-            onpointerdown="event.preventDefault(); triggerEraseAbility()">🌀<br>ABILITY</button>
+            onpointerdown="event.preventDefault(); triggerSpecialAction()">🌀<br>SPECIAL</button>
     <button id="btn-fire" class="action-orb" style="background:linear-gradient(135deg,#ef4444,#b91c1c);"
             aria-label="Fire weapon" onpointerdown="event.preventDefault(); startFiring()" onpointerup="stopFiring()" onpointercancel="stopFiring()" onpointerleave="stopFiring()">🔥<br>FIRE</button>
   </div>
 
   <!-- GUNDAM MECH TACTICAL HUD (Shown when Piloting a Mech) -->
-  <div id="vehicle-drive-hint" style="display:none;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:33;padding:7px 12px;border:1px solid rgba(250,204,21,.45);border-radius:999px;background:rgba(15,23,42,.88);font-size:11px;font-weight:900;color:#fef3c7;white-space:nowrap;pointer-events:none">WASD / ARROWS DRIVE • E EXIT</div>\n  <div id="mech-actions">
+  <div id="vehicle-drive-hint" style="display:none;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:33;padding:7px 12px;border:1px solid rgba(250,204,21,.45);border-radius:999px;background:rgba(15,23,42,.88);font-size:11px;font-weight:900;color:#fef3c7;white-space:nowrap;pointer-events:none">WASD / ARROWS DRIVE • E EXIT</div>
+  <div id="mech-actions">
     <button id="btn-mech-fly" class="action-orb" style="background:linear-gradient(135deg,#06b6d4,#0369a1);"
             onpointerdown="event.preventDefault(); toggleMechFly()">🚀<br>FLY</button>
     <button id="btn-mech-shoot" class="action-orb" style="background:linear-gradient(135deg,#ef4444,#991b1b);"
@@ -206,17 +237,20 @@
   <!-- ARMORY / VEHICLE SHOP MODAL -->
   <div id="shop-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('shop-modal')">
     <div class="modal-card">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap mb-3">
         <h2 id="shop-title" class="text-lg font-black text-amber-300">Armory &amp; Hangar</h2>
-        <button class="ui-btn" onclick="closeModal('shop-modal')">✖ Close</button>
+        <div class="flex items-center gap-2">
+          <button class="ui-btn active" type="button" onclick="autoEquipBest()">⚡ Auto-Equip Best</button>
+          <button class="ui-btn" onclick="closeModal('shop-modal')">✖ Close</button>
+        </div>
       </div>
       <div class="flex flex-wrap gap-2 mb-3">
-        <button class="ui-btn" onclick="renderShopTab('guns')">🔫 Guns (130)</button>
-        <button class="ui-btn" onclick="renderShopTab('melee')">⚔️ Melee (22)</button>
-        <button class="ui-btn" onclick="renderShopTab('mods')">🧪 Visual Mods (24)</button>
-        <button class="ui-btn" onclick="renderShopTab('tanks')">🚜 Tanks (55)</button>
-        <button class="ui-btn" onclick="renderShopTab('mechs')">🤖 Gundam Mechs (20)</button>
-        <button class="ui-btn" onclick="renderShopTab('boats')">🚤 Boats (18)</button>
+        <button class="ui-btn" id="shop-tab-guns" onclick="renderShopTab('guns')">🔫 Guns (10)</button>
+        <button class="ui-btn" id="shop-tab-melee" onclick="renderShopTab('melee')">⚔️ Melee (11)</button>
+        <button class="ui-btn" id="shop-tab-mods" onclick="renderShopTab('mods')">🧪 Mods (8)</button>
+        <button class="ui-btn" id="shop-tab-tanks" onclick="renderShopTab('tanks')">🚜 Tanks (5)</button>
+        <button class="ui-btn" id="shop-tab-mechs" onclick="renderShopTab('mechs')">🤖 Mechs (10)</button>
+        <button class="ui-btn" id="shop-tab-boats" onclick="renderShopTab('boats')">🚤 Boats (6)</button>
       </div>
       <div id="shop-grid" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
     </div>
@@ -238,6 +272,40 @@
     </div>
   </div>
 
+  <!-- CONTROLS & COMFORT MODAL -->
+  <div id="controls-modal" class="modal-backdrop" onclick="if(event.target===this)closeControlsModal()">
+    <div class="modal-card">
+      <div class="flex items-center justify-between mb-3">
+        <div>
+          <div class="text-[10px] font-black tracking-widest text-sky-400 uppercase">Easy Controls</div>
+          <h2 class="text-lg font-black text-amber-300">🎮 Controls &amp; Comfort</h2>
+        </div>
+        <button class="ui-btn" onclick="closeControlsModal()">✖ Close [Esc]</button>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-grid">
+          <button class="ctrl-toggle" id="ctrl-mouselook" type="button" onclick="toggleCtrlSetting('mouseLook')">🖱️ PC Aim: Mouse-Look</button>
+          <button class="ctrl-toggle" id="ctrl-aimassist" type="button" onclick="toggleCtrlSetting('aimAssist')">🎯 Smart Aim-Assist: ON</button>
+          <button class="ctrl-toggle" id="ctrl-autofire" type="button" onclick="toggleCtrlSetting('autoFire')">🔥 Auto-Fire: OFF</button>
+          <button class="ctrl-toggle" id="ctrl-inverty" type="button" onclick="toggleCtrlSetting('invertY')">↕️ Invert Y-Axis: OFF</button>
+          <button class="ctrl-toggle" id="ctrl-touchmode" type="button" onclick="cycleTouchMode()">📱 Touch Buttons: Auto</button>
+          <div class="ctrl-slider-wrap">
+            <label for="ctrl-sens" class="ctrl-slider-label"><span>🎚️ Camera Sensitivity</span><b id="ctrl-sens-val">1.0×</b></label>
+            <input id="ctrl-sens" type="range" min="0.4" max="2.2" step="0.1" value="1.0" oninput="setCtrlSensitivity(this.value)" />
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-2 my-3" role="tablist">
+        <button class="ui-btn active" id="ctrl-tab-pc" type="button" onclick="renderControlsGuide('pc')">🖥️ Desktop (PC)</button>
+        <button class="ui-btn" id="ctrl-tab-touch" type="button" onclick="renderControlsGuide('touch')">📱 Mobile / Touch</button>
+        <button class="ui-btn" id="ctrl-tab-pad" type="button" onclick="renderControlsGuide('pad')">🎮 Gamepad</button>
+      </div>
+      <div id="controls-guide" class="ctrl-guide"></div>
+    </div>
+  </div>
+
   <!-- CINEMA THEATRE MODAL -->
   <div id="cinema-modal" class="modal-backdrop" onclick="if(event.target===this)closeModal('cinema-modal')">
     <div class="modal-card text-center">
@@ -256,6 +324,16 @@
   </div>
 
 
+  <!-- Modular Character Definitions (edit any character in characters/) -->
+  <script defer src="./characters/survivors.js"></script>
+  <script defer src="./characters/villains.js"></script>
+  <script defer src="./characters/enemies.js"></script>
+  <script defer src="./characters/heroes.js"></script>
+  <script defer src="./characters/registry.js"></script>
+  <!-- Modular Game Data, Performance Pool, Core 3D Engine & Story/Free Engine -->
+  <script defer src="./js/data.js"></script>
+  <script defer src="./js/perf.js"></script>
   <script defer src="./js/game.js"></script>
+  <script defer src="./js/story.js"></script>
 </body>
 </html>

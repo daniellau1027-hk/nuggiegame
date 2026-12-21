@@ -38,7 +38,7 @@ jobs:
           mkdir -p _site
           cp index.html _site/index.html
           cp index.html _site/nuggie.html
-          cp -R css js _site/
+          cp -R css js characters _site/
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:

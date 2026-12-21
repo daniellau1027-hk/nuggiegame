@@ -57,6 +57,12 @@ window.addEventListener('error', function(ev) {
       let menuReturnFocus = null;
       window.__gameMenuOpen = false;
       window.openGameDrawer = function(name) {
+        if ((name === 'maps' || name === 'shops') && window.NUGGIE_STORY && !NUGGIE_STORY.canUseFeature(name)) {
+          showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason(name)}`);
+          return;
+        }
+        if (document.pointerLockElement && document.exitPointerLock) { try { document.exitPointerLock(); } catch (_) {} }
+        if (window.stopFiring) window.stopFiring();
         const overlay = document.getElementById('game-menu-overlay');
         const drawer = document.getElementById(`${name}-drawer`);
         if (!overlay || !drawer) return;
@@ -82,6 +88,7 @@ window.addEventListener('error', function(ev) {
         document.querySelectorAll('.menu-icon').forEach(button => button.setAttribute('aria-expanded', 'false'));
         document.querySelectorAll('.game-drawer').forEach(drawer => { drawer.hidden = true; });
         if (menuReturnFocus && menuReturnFocus.focus) menuReturnFocus.focus();
+        if (window.updateControlsUi) window.updateControlsUi();
       };
       window.addEventListener('keydown', event => {
         if (event.key === 'Escape' && window.__gameMenuOpen) {
@@ -90,79 +97,11 @@ window.addEventListener('error', function(ev) {
         }
       });
 
-      // ===== Graphics upgrade: soft-edged boxes + smoother curved primitives =====
-      (function () {
-        const OBox = THREE.BoxGeometry, OSphere = THREE.SphereGeometry, OCyl = THREE.CylinderGeometry, OCone = THREE.ConeGeometry;
-        class SoftBox extends THREE.BufferGeometry {
-          constructor(w = 1, h = 1, d = 1) {
-            super();
-            const hx = w / 2, hy = h / 2, hz = d / 2;
-            const r = Math.min(Math.max(Math.min(w, h, d) * 0.12, 0.012), 0.22, Math.min(hx, hy, hz) * 0.9);
-            const ax = (hh) => [-hh, -hh + r, hh - r, hh];
-            const X = ax(hx), Y = ax(hy), Z = ax(hz);
-            const pos = [], nor = [], uv = [], idx = [];
-            const ix = hx - r, iy = hy - r, iz = hz - r;
-            let base = 0, start = 0;
-            // face: axis index of normal, sign, then the two in-plane axes
-            const face = (nAx, sg, uAx, vAx, uArr, vArr) => {
-              for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
-                const p = [0, 0, 0]; p[nAx] = sg * [hx, hy, hz][nAx]; p[uAx] = uArr[i]; p[vAx] = vArr[j];
-                const c = [Math.max(-ix, Math.min(ix, p[0])), Math.max(-iy, Math.min(iy, p[1])), Math.max(-iz, Math.min(iz, p[2]))];
-                let dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2]; const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
-                pos.push(c[0] + dx * r, c[1] + dy * r, c[2] + dz * r); nor.push(dx, dy, dz);
-                const sz = [w, h, d]; uv.push((uArr[i] + sz[uAx] / 2) / sz[uAx], (vArr[j] + sz[vAx] / 2) / sz[vAx]);
-              }
-              for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
-                const a = base + j * 4 + i, b = a + 1, c2 = a + 4, d2 = c2 + 1;
-                if (sg * (uAx < vAx ? 1 : -1) * (nAx === 1 ? -1 : 1) > 0) idx.push(a, b, c2, b, d2, c2); else idx.push(a, c2, b, b, c2, d2);
-              }
-              base += 16; this.addGroup(start, idx.length - start, this._g++); start = idx.length;
-            };
-            this._g = 0;
-            face(0, 1, 2, 1, Z, Y); face(0, -1, 2, 1, Z, Y);
-            face(1, 1, 0, 2, X, Z); face(1, -1, 0, 2, X, Z);
-            face(2, 1, 0, 1, X, Y); face(2, -1, 0, 1, X, Y);
-            delete this._g;
-            this.setIndex(idx);
-            this.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-            this.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-            this.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-            this.type = 'BoxGeometry';
-          }
-        }
-        // Face winding is verified below; if any face comes out inside-out, fall back to the original box.
-        function windingOK() {
-          const g = new SoftBox(2, 2, 2), P = g.attributes.position, N = g.attributes.normal, I = g.index.array;
-          for (let t = 0; t < I.length; t += 3) {
-            const a = I[t], b = I[t + 1], c = I[t + 2];
-            const ux = P.getX(b) - P.getX(a), uy = P.getY(b) - P.getY(a), uz = P.getZ(b) - P.getZ(a);
-            const vx = P.getX(c) - P.getX(a), vy = P.getY(c) - P.getY(a), vz = P.getZ(c) - P.getZ(a);
-            const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-            if (nx * N.getX(a) + ny * N.getY(a) + nz * N.getZ(a) < -1e-9) return false;
-          }
-          return true;
-        }
-        if (windingOK()) {
-          THREE.BoxGeometry = function (w, h, d, ws, hs, ds) {
-            if ((ws && ws > 1) || (hs && hs > 1) || (ds && ds > 1) || Math.min(w, h, d) < 0.12) return new OBox(w, h, d, ws, hs, ds);
-            return new SoftBox(w, h, d);
-          };
-        }
-        THREE.SphereGeometry = function (r = 1, ws = 8, hs = 6, ...rest) {
-          return new OSphere(r, (r >= 0.3 && ws < 24) ? 28 : ws, (r >= 0.3 && hs < 16) ? 20 : hs, ...rest);
-        };
-        THREE.CylinderGeometry = function (rt = 1, rb = 1, h = 1, rs = 8, ...rest) {
-          return new OCyl(rt, rb, h, (Math.max(rt, rb) >= 0.12 && rs >= 5 && rs < 16) ? 20 : rs, ...rest);
-        };
-        THREE.ConeGeometry = function (r = 1, h = 1, rs = 8, ...rest) {
-          return new OCone(r, h, (r >= 0.12 && rs >= 5 && rs < 16) ? 20 : rs, ...rest);
-        };
-      })();
-
+      // Fast standard Three.js geometries (removed high-poly SoftBox/Sphere override for silky 60 FPS!)
       const canvas = document.getElementById('game-canvas');
       const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
       renderer.setSize(window.innerWidth || 800, window.innerHeight || 600);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
       renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.outputEncoding = THREE.sRGBEncoding;
@@ -181,14 +120,15 @@ window.addEventListener('error', function(ev) {
       // ========================================================
       // NEXT-GEN RENDER PIPELINE: HDR composer -> bloom -> SMAA -> filmic sRGB
       // ========================================================
-      const GFX = { mode: 'ultra' };
+      const GFX = { mode: 'perf' };
       const POST_OK = !!(THREE.EffectComposer && THREE.RenderPass && THREE.UnrealBloomPass && THREE.SMAAPass && THREE.ShaderPass && THREE.GammaCorrectionShader);
       let composer = null, bloomPass = null, smaaPass = null, gammaPass = null;
       const BLOOM_CFG = { ultra: { strength: 0.62, radius: 0.45, threshold: 0.86 }, perf: { strength: 0.34, radius: 0.3, threshold: 0.92 } };
 
       function buildPost() {
         composer = null; bloomPass = null; smaaPass = null; gammaPass = null;
-        if (!POST_OK) { GFX.postOK = false; return; }
+        // In 60FPS mode, skip heavy multi-pass Bloom+SMAA composer for direct high-speed WebGL rendering!
+        if (!POST_OK || GFX.mode !== 'ultra') { GFX.postOK = false; return; }
         try {
           const cfg = BLOOM_CFG[GFX.mode] || BLOOM_CFG.ultra;
           const pr = renderer.getPixelRatio();
@@ -677,7 +617,7 @@ window.addEventListener('error', function(ev) {
       dirLight.position.set(110, 160, -90);
       const SUN_OFF = dirLight.position.clone();
       dirLight.castShadow = true;
-      dirLight.shadow.mapSize.set(2048, 2048);
+      dirLight.shadow.mapSize.set(1024, 1024);
       Object.assign(dirLight.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 20, far: 340 });
       dirLight.shadow.camera.updateProjectionMatrix();
       dirLight.shadow.bias = -0.00035; dirLight.shadow.normalBias = 0.035; dirLight.shadow.radius = 2.2;
@@ -1319,252 +1259,19 @@ window.addEventListener('error', function(ev) {
         return new THREE.CanvasTexture(c);
       }
 
-      // Game Catalog Data
-      const SECTOR_NAMES = [
-        'Forest & Castle', 'Combat Arena', 'Neon Racing', 'Haunted Swamp',
-        'FIFA Stadium', 'Void Abyss', 'Sky Parkour', 'Death Garden', 'Carnival of Ruin',
-        'Kaiju Breach', 'Derelict Sky Train', 'Mirror Duel'
-      ];
-
-      const TERRAIN_38_LIST = [
-        'Central Camp Hub', 'Emerald Whisper Woods', 'Sunlit Clover Meadow', 'Sky-Piercing Alpine Peaks',
-        'Obsidian Magma Volcano', 'Glacier Crystal Highlands', 'Red-Rock Canyon Mesas', 'Cherry Blossom Sakura Grove',
-        'Golden Dune Oasis', 'Turquoise Mirror Lake', 'Northern Sapphire Sea', 'Royal Dreadnought Castle Grounds',
-        'Bandit Crossroads', 'Ancient Stone Aqueduct', 'Amber Pine Ridge', 'Misty Fern Hollow',
-        'Basalt Pillar Valley', 'Starlight Observatory Hill', 'Sunken Temple Ruins', 'Frostbite Tundra',
-        'Crimson Maple Trail', 'Thunderhead Plateau', 'Gilded Wheat Plains', 'Crystal Cavern Outcrop',
-        'Emerald Bamboo Thicket', 'Volcanic Ash Flats', 'Highland Windmill Downs', 'Cobalt Fjord Shore',
-        'Sunstone Terraces', 'Moonlit Silver Glade', 'Ironforge Quarry', 'Wildflower Basin',
-        'Dragonspine Crag', 'Lagoon Palm Sandbar', 'Whispering Willow Marsh', 'Cloudbreak Summit',
-        'Titan Footstep Crater', 'Horizon Overlook'
-      ];
-
-      const NUGGIE_SKINS = [
-        { name: 'Original Crispy Gold', body: 0xf59e0b, crust: 0x38bdf8, metal: 0.15 },
-        { name: 'Spicy Nashville Red', body: 0xef4444, crust: 0xfacc15, metal: 0.2 },
-        { name: 'Cyber Neon Cyan', body: 0x06b6d4, crust: 0xf472b6, metal: 0.45 },
-        { name: '24K Royal Bullion', body: 0xfacc15, crust: 0xffffff, metal: 0.85 },
-        { name: 'Shadow Ninja Obsidian', body: 0x1e293b, crust: 0xef4444, metal: 0.4 },
-        { name: 'Matcha Green Tea', body: 0x22c55e, crust: 0xfef08a, metal: 0.15 },
-        { name: 'Galaxy Void Purple', body: 0x7c3aed, crust: 0x38bdf8, metal: 0.5 },
-        { name: 'Sakura Strawberry', body: 0xf472b6, crust: 0xffffff, metal: 0.2 },
-        { name: 'Arctic Glacier Ice', body: 0xbae6fd, crust: 0x0284c7, metal: 0.6 },
-        { name: 'Magma Core Lava', body: 0xea580c, crust: 0xfef08a, metal: 0.35 },
-        { name: 'Emerald Dragon', body: 0x10b981, crust: 0xf59e0b, metal: 0.55 },
-        { name: 'Chrome Titanium', body: 0x94a3b8, crust: 0x38bdf8, metal: 0.9 },
-        { name: 'Blueberry Slush', body: 0x3b82f6, crust: 0xfacc15, metal: 0.25 },
-        { name: 'Honey Mustard', body: 0xeab308, crust: 0x78350f, metal: 0.2 },
-        { name: 'Cotton Candy', body: 0xe879f9, crust: 0x67e8f9, metal: 0.25 },
-        { name: 'Camo Ranger', body: 0x4d7c0f, crust: 0xd97706, metal: 0.2 },
-        { name: 'Platinum Diamond', body: 0xe2e8f0, crust: 0x38bdf8, metal: 0.95 },
-        { name: 'Sunset Coral', body: 0xfb7185, crust: 0xfde047, metal: 0.25 },
-        { name: 'Electric Lime', body: 0x84cc16, crust: 0x0f172a, metal: 0.3 },
-        { name: 'Midnight Indigo', body: 0x312e81, crust: 0xc084fc, metal: 0.45 },
-        { name: 'Copper Steampunk', body: 0xb45309, crust: 0x22d3ee, metal: 0.75 },
-        { name: 'Ghostly Ectoplasm', body: 0x99f6e4, crust: 0x34d399, metal: 0.3 },
-        { name: 'Crimson Samurai', body: 0x991b1b, crust: 0xfacc15, metal: 0.6 },
-        { name: 'Rainbow Starlight', body: 0xf43f5e, crust: 0x38bdf8, metal: 0.7 },
-        { name: '⚡ Obsidian Oni', body: 0x0b0b12, crust: 0xff2d55, metal: 0.85, glow: 0xff2d55, glowI: 0.55, rough: 0.22, price: 4200 },
-        { name: '🔷 Cyber Ronin', body: 0x0ea5b7, crust: 0x22d3ee, metal: 0.92, glow: 0x22d3ee, glowI: 0.7, rough: 0.18, price: 6500 },
-        { name: '🌋 Molten Core', body: 0x2b0a00, crust: 0xff7a18, metal: 0.4, glow: 0xff5a00, glowI: 1.15, rough: 0.55, price: 9000 },
-        { name: '❄️ Frost Sovereign', body: 0xdbeafe, crust: 0x38bdf8, metal: 0.8, glow: 0x7dd3fc, glowI: 0.45, rough: 0.12, price: 7500 },
-        { name: '🌈 Holo Prism', body: 0xe879f9, crust: 0x67e8f9, metal: 0.95, glow: 0xa855f7, glowI: 0.85, rough: 0.08, price: 12000 },
-        { name: '💀 Blood Moon', body: 0x450a0a, crust: 0xef4444, metal: 0.6, glow: 0xdc2626, glowI: 0.8, rough: 0.3, price: 10000 },
-        { name: '🐉 Dragon Scale', body: 0x064e3b, crust: 0xfacc15, metal: 0.88, glow: 0x34d399, glowI: 0.4, rough: 0.24, price: 15000 },
-        { name: '👑 Void Monarch', body: 0x1e1b4b, crust: 0xa855f7, metal: 0.9, glow: 0xa855f7, glowI: 1.0, rough: 0.16, price: 18000 },
-        { name: '☀️ Sun God Ascendant', body: 0xfacc15, crust: 0xfff7d6, metal: 0.95, glow: 0xffb703, glowI: 1.3, rough: 0.1, price: 25000 }
-      ];
-
-      const NUGGIE_DRIP = [
-        { name: 'Cute Sprout Leaf', type: 'sprout', color: 0x22c55e },
-        { name: '24K King Crown', type: 'crown', color: 0xfacc15 },
-        { name: 'Pro Gamer Headset', type: 'headset', color: 0x38bdf8 },
-        { name: 'Angel Halo Ring', type: 'halo', color: 0xfef08a },
-        { name: 'Gundam V-Fin Crest', type: 'vfin', color: 0xfacc15 },
-        { name: 'Samurai Kabuto Horn', type: 'vfin', color: 0xef4444 },
-        { name: 'Cyber Visor Shades', type: 'headset', color: 0xf472b6 },
-        { name: 'Lucky Clover Sprout', type: 'sprout', color: 0x4ade80 },
-        { name: 'Diamond Sovereign Crown', type: 'crown', color: 0x38bdf8 },
-        { name: 'Neon DJ Headphones', type: 'headset', color: 0xa855f7 },
-        { name: 'Solar Flare Halo', type: 'halo', color: 0xf97316 },
-        { name: 'Mecha Commander Fin', type: 'vfin', color: 0x22d3ee },
-        { name: 'Golden Bamboo Leaf', type: 'sprout', color: 0xfacc15 },
-        { name: 'Shadow Emperor Crown', type: 'crown', color: 0xf43f5e },
-        { name: 'Crimson Studio Cans', type: 'headset', color: 0xef4444 },
-        { name: 'Void Star Halo', type: 'halo', color: 0xc084fc },
-        { name: 'Unicorn Gundam Crest', type: 'vfin', color: 0xffffff },
-        { name: 'Sakura Blossom Leaf', type: 'sprout', color: 0xf472b6 },
-        { name: '💸 24K Cuban Chain', type: 'chain', color: 0xfacc15, price: 4200 },
-        { name: '🕶️ Cyber Visor Shades', type: 'shades', color: 0x22d3ee, price: 3800 },
-        { name: '🧣 Neon Bandana', type: 'bandana', color: 0xef4444, price: 3000 },
-        { name: '🦇 Crimson Cape', type: 'cape', color: 0x991b1b, price: 9500 },
-        { name: '🔮 Holo Aura Rings', type: 'aura', color: 0xa855f7, price: 11000 },
-        { name: '🚀 Jet Wings', type: 'wings', color: 0x38bdf8, price: 14000 },
-        { name: '😈 Void Horns', type: 'horns', color: 0x6d28d9, price: 12500 },
-        { name: '🔥 Crown of Flames', type: 'crown', color: 0xf97316, price: 8600 },
-        { name: 'Emerald Prince Crown', type: 'crown', color: 0x10b981 },
-        { name: 'Arctic Sonar Headset', type: 'headset', color: 0xbae6fd },
-        { name: 'Plasma Ring Halo', type: 'halo', color: 0x38bdf8 },
-        { name: 'Dragon Horn Crest', type: 'vfin', color: 0xf59e0b },
-        { name: 'Mint Herb Sprout', type: 'sprout', color: 0x34d399 },
-        { name: 'PS5 Platinum Crown', type: 'crown', color: 0xe2e8f0 }
-      ];
-
-      const EMOTE_LIST = [
-        { name: 'Victory Spin', style: 'spin' },
-        { name: '30-30-30 Backflip', style: 'flip' },
-        { name: 'Nuggie Hop Dance', style: 'hop' },
-        { name: 'Breakdance Tornado', style: 'spin' },
-        { name: 'Heroic Fist Pump', style: 'hop' },
-        { name: 'Zero-G Moonwalk', style: 'flip' },
-        { name: 'Gundam Launch Pose', style: 'hop' },
-        { name: 'Crispy Shuffle', style: 'spin' },
-        { name: 'Champion Somersault', style: 'flip' },
-        { name: 'Kawaii Wiggle', style: 'hop' },
-        { name: 'Hyper Helix Spin', style: 'spin' },
-        { name: 'Skyward Cartwheel', style: 'flip' },
-        { name: 'DJ Beat Bounce', style: 'hop' },
-        { name: 'Samurai Blade Bow', style: 'hop' },
-        { name: 'Turbo Gyroscope', style: 'spin' },
-        { name: 'PS5 Platinum Flex', style: 'flip' }
-      ];
-
-      const GUN_MODELS = Array.from({ length: 130 }, (_, i) => {
-        const prefixes = ['Golden Nugget', 'Barrett .50', 'Cyber Plasma', 'Dragonfire', 'Hyperion', 'Valkyrie', 'Thunderbolt', 'Omega Rail', 'Frostbite', 'Nova'];
-        const types = ['Blaster', 'Rifle', 'SMG', 'Cannon', 'Carbine', 'Striker', 'Repeater', 'Sniper', 'Pulser', 'Gatling', 'Viper', 'Launcher', 'Disruptor'];
-        const themeData = {
-          'Golden Nugget': { color: 0xfacc15, ability: 'Midas Burst — launches a heavy golden shot with a coin-spark shockwave', theme: 'gold' },
-          'Barrett .50': { color: 0x64748b, ability: 'Deadeye — extreme range, high-impact precision shot', theme: 'barrett' },
-          'Cyber Plasma': { color: 0x38bdf8, ability: 'Plasma Core — fires a bright, fast energy bolt', theme: 'plasma' },
-          'Dragonfire': { color: 0xef4444, ability: 'Dragon Breath — fires a three-bolt flame fan', theme: 'fire' },
-          'Hyperion': { color: 0xf59e0b, ability: 'Solar Lance — focused high-speed beam shot', theme: 'solar' },
-          'Valkyrie': { color: 0xec4899, ability: 'Aerial Volley — twin shots spread from the muzzle', theme: 'valkyrie' },
-          'Thunderbolt': { color: 0x22d3ee, ability: 'Chain Spark — a rapid three-bolt electric burst', theme: 'electric' },
-          'Omega Rail': { color: 0xa855f7, ability: 'Rail Pierce — a very fast, narrow, heavy rail slug', theme: 'rail' },
-          'Frostbite': { color: 0x7dd3fc, ability: 'Cryo Shards — twin icy projectiles with a frost burst', theme: 'ice' },
-          'Nova': { color: 0xf0abfc, ability: 'Nova Pop — a bright explosive pulse around the impact', theme: 'nova' }
-        };
-        const prefix = prefixes[i % prefixes.length];
-        const typeName = types[Math.floor(i / 10) % types.length];
-        const theme = themeData[prefix];
-        const isSniper = typeName === 'Sniper' || prefix === 'Barrett .50' || prefix === 'Omega Rail';
-        const isHeavy = typeName === 'Cannon' || typeName === 'Gatling' || typeName === 'Launcher';
-        const isRapid = typeName === 'SMG' || typeName === 'Repeater' || typeName === 'Gatling';
-        const typeBonus = typeName === 'Cannon' || typeName === 'Launcher' ? 22 : typeName === 'Sniper' ? 28 : typeName === 'SMG' || typeName === 'Gatling' ? -8 : 0;
-        return {
-          name: i === 0 ? 'Golden Nugget Blaster' : `${prefix} ${typeName} Mk.${(i % 9) + 1}`,
-          theme: theme.theme, ability: theme.ability, archetype: isSniper ? 'sniper' : isHeavy ? 'heavy' : isRapid ? 'smg' : 'rifle',
-          dmg: Math.max(24, (isSniper ? 135 : isHeavy ? 110 : 42) + i * 5 + typeBonus + (prefix === 'Barrett .50' || prefix === 'Omega Rail' ? 35 : 0)),
-          rate: isSniper ? 0.55 : isHeavy ? 0.42 : isRapid ? 0.09 : 0.18,
-          magSize: isSniper ? 8 : isHeavy ? 12 : isRapid ? 45 : 30,
-          reloadTime: isSniper ? 1.4 : isHeavy ? 1.6 : 1.05,
-          spread: isSniper ? 0.005 : isRapid ? 0.055 : 0.022,
-          color: theme.color
-        };
-      });
-
-      const MELEE_MODELS = Array.from({ length: 22 }, (_, i) => {
-        const names = ['Flaming Katana', 'Gundam Beam Saber', '24K Golden Frying Pan', 'Cyber Energy Greatsword', 'Frostbite Halberd', 'Thunder Hammer', 'Void Scythe', 'Sakura Dual Blades', 'Dragon Fang Spear', 'Plasma Chainsaw', 'Obsidian Cleaver'];
-        const cols = [0xf97316, 0xec4899, 0xfacc15, 0x38bdf8, 0x22d3ee, 0xa855f7];
-        const baseName = names[i % names.length];
-        const shape = baseName.includes('Hammer') ? 'hammer'
-          : baseName.includes('Scythe') ? 'scythe'
-          : baseName.includes('Pan') ? 'pan'
-          : baseName.includes('Spear') || baseName.includes('Halberd') ? 'spear'
-          : 'sword';
-        return {
-          name: `${baseName}${i >= names.length ? ' EX' : ''}`,
-          shape,
-          dmg: (shape === 'hammer' ? 210 : shape === 'spear' ? 165 : 150) + i * 24,
-          reach: shape === 'spear' || shape === 'scythe' ? 6.8 : 5.4,
-          cooldown: shape === 'hammer' ? 0.48 : 0.30,
-          color: cols[i % cols.length]
-        };
-      });
-
-      const MOD_MODELS = Array.from({ length: 24 }, (_, i) => {
-        const names = ['Standard FMJ', 'Inferno Fire Rounds', 'Cryo Ice Shards', 'Tesla Chain Lightning', 'Void Gravity Cores', '30-30-30 Explosive', 'Neon Laser Beams', 'Toxic Acid Splash'];
-        const cols = [0xfacc15, 0xf97316, 0x38bdf8, 0x22d3ee, 0xa855f7, 0xef4444, 0xec4899, 0x22c55e];
-        return {
-          name: `${names[i % names.length]} Lv.${Math.floor(i / 8) + 1}`,
-          color: cols[i % cols.length],
-          bonusDmg: i * 12
-        };
-      });
-
-      const TANK_MODELS = Array.from({ length: 55 }, (_, i) => {
-        const names = ['Nugget Abrams M1', 'Gundam Land Dreadnought', 'Titan Rail-Tank', 'Inferno Siege Crawler', 'Cyber Hover-Panzer'];
-        const cols = [0x4d7c0f, 0x334155, 0xb91c1c, 0x0369a1, 0xd97706];
-        return {
-          name: `${names[i % names.length]} #${i + 1}`,
-          dmg: 180 + i * 15,
-          speed: 15 + (i % 6),
-          color: cols[i % cols.length],
-          weapon: ['120mm APFSDS Cannon','Twin Hydra Rocket Pods','Siege Mortar + Railgun','Inferno Thermobaric Cannon','Pulse Autocannon'][i % 5],
-          ability: ['SABOT OVERDRIVE','HYDRA ROCKET SALVO','SIEGE MODE','INFERNO BARRAGE','HOVER DASH'][i % 5],
-          abilityDesc: ['Fire a high-penetration shell with bonus damage.','Launch a spread of tracking rockets.','Brace and fire a devastating long-range mortar.','Unleash a short-range incendiary barrage.','Burst forward with a reinforced hover boost.'][i % 5]
-        };
-      });
-
-      const MECH_MODELS = Array.from({ length: 20 }, (_, i) => {
-        const names = ['RX-78 Nugget Gundam', 'Strike Freedom Wing', 'Unicorn Destroy Mode', 'Barbatos Lupus Rex', 'Exia Seven Sword', 'Wing Zero Endless', 'Nu-Gundam Fin Funnel', 'Sazabi Crimson Comet', 'Astray Red Frame', '00 Raiser Quantum'];
-        const cols = [0xf8fafc, 0x38bdf8, 0xef4444, 0xfacc15, 0xa855f7];
-        return {
-          name: `${names[i % names.length]} Mk.${Math.floor(i / 10) + 1}`,
-          dmg: 240 + i * 35,
-          speed: 19 + (i % 5),
-          color: cols[i % cols.length],
-          weapon: ['Twin Beam Rifles','Variable Beam Cannon','Psycho-Frame Beam Magnum','超大型 GN Sword','Twin Buster Rifle','Fin-Funnel Array','Mega Particle Cannon','Funnels + Beam Shotgun','Gerbera Straight + Beam Rifle','GN Sword Bits'][i % 10],
-          ability: ['LAST SHOOTING','WING ZERO BURST','UNICORN AWAKENING','ALAYA-VIJNANA RUSH','SEVEN-SWORD ASSAULT','ZERO SYSTEM LOCK','FIN-FUNNEL BARRIER','CRIMSON COMET','RED FRAME COUNTER','QUANTUM TRANSMISSION'][i % 10],
-          abilityDesc: ['A charged precision beam strike.','A sweeping twin beam cannon volley.','A short psycho-frame power surge that damages nearby foes.','A high-speed melee rush through nearby targets.','A rapid multi-hit sword combo.','A devastating lock-on beam barrage.','Deploy a protective energy barrier and repel enemies.','Dash through targets with a crimson beam slash.','A powerful close-range counterattack.','A quantum burst that clears enemy projectiles and damages foes.'][i % 10]
-        };
-      });
-
-      // Vehicle archetypes: every tank/mech family gets its own hull, frame and paint work.
-      const TANK_STYLES = [
-        { id: 'abrams', trim: 0x94a3b8, accent: 0xfbbf24, glow: 0x67e8f9, pattern: 'camo' },
-        { id: 'dreadnought', trim: 0xb0b8c4, accent: 0xef4444, glow: 0x38bdf8, pattern: 'mech' },
-        { id: 'rail', trim: 0x8aa0b8, accent: 0x22d3ee, glow: 0x22d3ee, pattern: 'splinter' },
-        { id: 'siege', trim: 0x6b7280, accent: 0xf97316, glow: 0xf97316, pattern: 'hazard' },
-        { id: 'hover', trim: 0xcbd5e1, accent: 0x38bdf8, glow: 0x38bdf8, pattern: 'hex' }
-      ];
-      const MECH_STYLES = [
-        { id: 'rx78', primary: 0xf1f5f9, secondary: 0x2563eb, accent: 0xfacc15, frame: 0x334155, glow: 0x67e8f9, mark: 0xef4444, chest: 'vents', head: 'vfin', shoulder: 'box', pack: 'box', weapon: 'rifle', legs: 'standard', shield: 'round', blade: 0xff5ec8 },
-        { id: 'freedom', primary: 0xf8fafc, secondary: 0x0ea5e9, accent: 0xfacc15, frame: 0x1e293b, glow: 0xa855f7, mark: 0xdc2626, chest: 'vents', head: 'vfin', shoulder: 'wingpad', pack: 'wings', weapon: 'twinrifle', legs: 'slim', shield: null, blade: 0x38bdf8 },
-        { id: 'unicorn', primary: 0xf8fafc, secondary: 0xe2e8f0, accent: 0xd97706, frame: 0x1f2937, glow: 0xff2d55, mark: 0xdc2626, chest: 'psycho', head: 'horn', shoulder: 'box', pack: 'box', weapon: 'magnum', legs: 'standard', shield: null, blade: 0xff2d55 },
-        { id: 'barbatos', primary: 0xe2e8f0, secondary: 0xf8fafc, accent: 0xfbbf24, frame: 0x3f3f46, glow: 0xa3e635, mark: 0xb91c1c, chest: 'bulky', head: 'crest', shoulder: 'spike', pack: 'tail', weapon: 'mace', legs: 'heavy', shield: null, blade: 0xa3e635 },
-        { id: 'exia', primary: 0xf8fafc, secondary: 0x1d4ed8, accent: 0xdc2626, frame: 0x334155, glow: 0x22c55e, mark: 0xdc2626, chest: 'vents', head: 'visor', shoulder: 'cone', pack: 'cone', weapon: 'sword', legs: 'slim', shield: null, hipSwords: true, blade: 0x22c55e },
-        { id: 'wingzero', primary: 0xf8fafc, secondary: 0x2563eb, accent: 0xfacc15, frame: 0x1e293b, glow: 0xf59e0b, mark: 0xdc2626, chest: 'vents', head: 'vfin', shoulder: 'box', pack: 'feather', weapon: 'buster', legs: 'standard', shield: null, blade: 0xf59e0b },
-        { id: 'nu', primary: 0xf8fafc, secondary: 0x111827, accent: 0xfacc15, frame: 0x334155, glow: 0xfacc15, mark: 0xdc2626, chest: 'vents', head: 'vfin', shoulder: 'funnel', pack: 'funnel', weapon: 'rifle', legs: 'standard', shield: 'round', blade: 0xff5ec8 },
-        { id: 'sazabi', primary: 0xb91c1c, secondary: 0x7f1d1d, accent: 0xfbbf24, frame: 0x27272a, glow: 0xff3b30, mark: 0xf59e0b, chest: 'round', head: 'monoeye', shoulder: 'round', pack: 'funnelpod', weapon: 'bazooka', legs: 'heavy', shield: 'tower', blade: 0xff3b30 },
-        { id: 'astray', primary: 0xf8fafc, secondary: 0xdc2626, accent: 0xfacc15, frame: 0x334155, glow: 0x38bdf8, mark: 0xdc2626, chest: 'vents', head: 'visor', shoulder: 'blade', pack: 'box', weapon: 'katana', legs: 'slim', shield: null, hipSwords: true, blade: 0x38bdf8 },
-        { id: 'oo', primary: 0xe0f2fe, secondary: 0x2563eb, accent: 0x22d3ee, frame: 0x1e293b, glow: 0x22d3ee, mark: 0xef4444, chest: 'vents', head: 'vfin', shoulder: 'drive', pack: 'drive', weapon: 'twinrifle', legs: 'standard', shield: null, blade: 0x22d3ee }
-      ];
-
-      const BOAT_MODELS = Array.from({ length: 18 }, (_, i) => {
-        const names = ['Nugget Hydrofoil', 'Gundam White Base Cruiser', 'Golden Yacht', 'Aegis Missile Destroyer', 'Cyber Jet-Catamaran', 'Pirate Galleon'];
-        const cols = [0x0284c7, 0xf8fafc, 0xfacc15, 0x334155, 0xec4899, 0x92400e];
-        return {
-          name: `${names[i % names.length]} V${(i % 3) + 1}`,
-          dmg: 160 + i * 20,
-          speed: 22 + (i % 6),
-          color: cols[i % cols.length]
-        };
-      });
-
-      const CINEMA_ACTS = [
-        'Act I: Born in the Golden Fryer, the Hero Nuggie vows to protect Central Camp Hub!',
-        'Act II: Bandits ambush the Canyon Roads—Nuggie calls down the RX-78 Gundam Mech!',
-        'Act III: Storming Royal Dreadnought Castle to defeat the Castle King Dreadnought!',
-        'Act IV: Victory Dance at Sunset over the 38 Terrains of Earth!'
-      ];
+      // Game Catalog Data — loaded cleanly from modular js/data.js
+      const {
+        SECTOR_NAMES, TERRAIN_38_LIST, NUGGIE_SKINS, NUGGIE_DRIP, EMOTE_LIST,
+        GUN_MODELS, MELEE_MODELS, MOD_MODELS, TANK_MODELS, MECH_MODELS,
+        TANK_STYLES, MECH_STYLES, BOAT_MODELS, CINEMA_ACTS
+      } = window.NUGGIE_DATA;
       let cinemaActIdx = 0;
 
       // Global Player & World State
       const state = {
         sector: 0,
         activeTerrainIdx: 0,
-        coins: 25000,
+        coins: 500,
         hp: 500,
         maxHp: 500,
         ammo: 30,
@@ -2986,6 +2693,7 @@ window.addEventListener('error', function(ev) {
           spawnShockwave(c, 0xf97316, sh.scale * 3.5); spawnShockwave(c, 0xfacc15, sh.scale * 2.2); spawnDust(c, 0xf97316, 18);
           const reward = Math.round(300 * sh.scale); state.coins += reward;
           showToast(`💥 ${sh.kind.toUpperCase()} SUNK! +${reward} coins`); updateHud();
+        try { window.NUGGIE_STORY && NUGGIE_STORY.onShipSunk(sh); } catch (e) {}
         }
       }
 
@@ -3328,27 +3036,26 @@ window.addEventListener('error', function(ev) {
         hb.userData.fg.position.x = -(1 - r) * 0.71;
       }
 
-      const ENEMY_ARCHETYPES = {
-        raider:   { skin: 4, hp: 230, speed: 6.4, fireRate: 1.85, damage: 10, color: 0xef4444, scale: 1.0 },
-        scout:    { skin: 2, hp: 150, speed: 10.2, fireRate: 1.35, damage: 8, color: 0x22d3ee, scale: 0.88 },
-        sniper:   { skin: 11, hp: 175, speed: 4.2, fireRate: 2.7, damage: 20, color: 0xa78bfa, scale: 1.02 },
-        pyro:     { skin: 9, hp: 270, speed: 5.4, fireRate: 1.55, damage: 13, color: 0xfb923c, scale: 1.08 },
-        frost:    { skin: 8, hp: 250, speed: 5.8, fireRate: 1.7, damage: 12, color: 0x7dd3fc, scale: 1.04 },
-        shock:    { skin: 6, hp: 205, speed: 7.1, fireRate: 1.45, damage: 11, color: 0xc084fc, scale: 1.0 },
-        juggernaut:{ skin: 3, hp: 560, speed: 3.2, fireRate: 2.25, damage: 18, color: 0xfacc15, scale: 1.35 }
+      // Distinct Enemy Archetypes loaded cleanly from characters/enemies.js
+      const ENEMY_ARCHETYPES = window.NUGGIE_ENEMIES || {
+        raider:   { skin: 4, hp: 230, speed: 6.4, fireRate: 1.85, damage: 10, color: 0xef4444, scale: 1.0 }
       };
 
-      function spawnEnemy(x, z, name, isBoss = false, bossTitle = '', archetype = 'raider') {
+      function spawnEnemy(x, z, name, isBoss = false, bossTitle = '', archetype = 'raider', characterId = '') {
         const cfg = ENEMY_ARCHETYPES[archetype] || ENEMY_ARCHETYPES.raider;
-        const en = createNuggieCharacter(NUGGIE_SKINS[isBoss ? 9 : cfg.skin], true, isBoss ? 1.85 : cfg.scale);
+        const customProf = (characterId && window.NUGGIE_CHARACTERS) ? window.NUGGIE_CHARACTERS.getProfile(characterId) : null;
+        const prof = customProf || cfg;
+        const en = window.NUGGIE_CHARACTERS
+          ? window.NUGGIE_CHARACTERS.build(THREE, prof, { isEnemy: true, scale: isBoss ? Math.max(1.55, prof.scale || 1.7) : (prof.scale || cfg.scale) })
+          : createNuggieCharacter(NUGGIE_SKINS[isBoss ? 9 : cfg.skin], true, isBoss ? 1.85 : cfg.scale);
         en.root.position.set(x, getTerrainHeight(x, z), z);
         const hb = createHealthBar();
-        hb.position.y = isBoss ? 2.55 : 2.3 * cfg.scale;
+        hb.position.y = isBoss ? 2.65 : 2.35 * (cfg.scale || 1);
         en.root.add(hb);
         levelGroup.add(en.root);
 
         const maxHp = isBoss ? 2400 : cfg.hp;
-        enemies.push({
+        const enemyObj = {
           ...en,
           name: bossTitle || name,
           isBoss,
@@ -3362,8 +3069,11 @@ window.addEventListener('error', function(ev) {
           hb,
           shootCd: 1.0 + Math.random(),
           strafeDir: Math.random() < 0.5 ? 1 : -1
-        });
+        };
+        enemies.push(enemyObj);
+        try { window.NUGGIE_STORY && NUGGIE_STORY.onEnemySpawn(enemyObj); } catch (e) {}
         if (isBoss) { try { META.radio('Heavy signature detected. ' + (bossTitle || name) + ' is awake.'); } catch (e) {} }
+        return enemyObj;
       }
 
       function spawnExpandedFieldEnemies() {
@@ -3387,18 +3097,8 @@ window.addEventListener('error', function(ev) {
       }
 
       function spawnDust(origin, colorHex, count = 4) {
-        for (let i = 0; i < count; i++) {
-          const p = new THREE.Mesh(
-            new THREE.SphereGeometry(0.18, 6, 6),
-            new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 })
-          );
-          p.position.set(origin.x + (Math.random() - 0.5) * 0.9, origin.y + 0.25, origin.z + (Math.random() - 0.5) * 0.9);
-          levelGroup.add(p);
-          particles.push({
-            mesh: p,
-            vel: new THREE.Vector3((Math.random() - 0.5) * 3.5, 1.8 + Math.random() * 2.5, (Math.random() - 0.5) * 3.5),
-            life: 0.45
-          });
+        if (window.NUGGIE_PERF) {
+          window.NUGGIE_PERF.spawnDust(THREE, levelGroup, particles, origin, colorHex, count);
         }
       }
 
@@ -3449,35 +3149,16 @@ window.addEventListener('error', function(ev) {
           if (s.life <= 0) { s.l.visible = false; s.l.intensity = 0; }
         }
       }
-      const fxSparkGeo = new THREE.BoxGeometry(0.07, 0.07, 0.32);
       function spawnSparks(origin, colorHex, count = 8, spread = 4) {
-        for (let i = 0; i < count; i++) {
-          const m = new THREE.Mesh(fxSparkGeo, new THREE.MeshBasicMaterial({
-            color: colorHex, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false
-          }));
-          m.position.copy(origin);
-          m.scale.setScalar(0.6 + Math.random() * 0.9);
-          m.rotation.set(Math.random() * 6.283, Math.random() * 6.283, Math.random() * 6.283);
-          levelGroup.add(m);
-          particles.push({
-            mesh: m, spark: true,
-            vel: new THREE.Vector3((Math.random() - 0.5) * spread, 1.6 + Math.random() * spread, (Math.random() - 0.5) * spread),
-            life: 0.3 + Math.random() * 0.5, spin: (Math.random() - 0.5) * 14
-          });
+        if (window.NUGGIE_PERF) {
+          window.NUGGIE_PERF.spawnSparks(THREE, levelGroup, particles, origin, colorHex, count, spread);
         }
       }
 
       function spawnShockwave(origin, colorHex, maxScale = 6) {
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.4, 0.9, 24),
-          new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.9, side: THREE.DoubleSide })
-        );
-        ring.rotation.x = -Math.PI / 2;
-        ring.position.set(origin.x, origin.y + 0.15, origin.z);
-        levelGroup.add(ring);
-        shockwaves.push({ mesh: ring, age: 0, maxAge: 0.45, maxScale });
-        fxLightPulse(ring.position, colorHex, 5 + maxScale * 2.4, 16 + maxScale * 4.5, 0.4);
-        if (maxScale > 2) spawnSparks(origin, colorHex, Math.min(16, Math.round(maxScale * 3)), Math.min(9, maxScale * 1.1));
+        if (window.NUGGIE_PERF) {
+          window.NUGGIE_PERF.spawnShockwave(THREE, levelGroup, shockwaves, origin, colorHex, maxScale, fxLightPulse, spawnSparks);
+        }
       }
 
       function updateHud() {
@@ -3498,11 +3179,27 @@ window.addEventListener('error', function(ev) {
         if (coinEl) coinEl.textContent = state.coins.toLocaleString();
         if (hpEl) hpEl.textContent = Math.ceil(state.hp).toLocaleString();
 
-        const gun = GUN_MODELS[state.selectedGunIdx];
+        const gun = GUN_MODELS[state.selectedGunIdx] || GUN_MODELS[0];
         if (gunEl) {
           gunEl.textContent = state.reloadingTimer > 0
-            ? 'Reloading'
-            : `${state.ammo}/${state.maxAmmo} • ${Math.round(state.gunCondition)}%`;
+            ? 'Reloading...'
+            : `${state.ammo}/${state.maxAmmo}`;
+        }
+
+        // Context-aware top HUD: hide Hub stats outside Sector 0 & hide Ammo in non-combat modes
+        const topHud = document.getElementById('top-hud');
+        if (topHud) {
+          const inHub = state.sector === 0;
+          const nonCombatHud = state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6;
+          const setVis = (k, show) => {
+            const el = topHud.querySelector(`[data-hud="${k}"]`);
+            if (el) el.style.display = show ? 'flex' : 'none';
+          };
+          setVis('core', inHub);
+          setVis('power', inHub);
+          setVis('gun', !nonCombatHud);
+          const visCount = 2 + (inHub ? 2 : 0) + (!nonCombatHud ? 1 : 0);
+          topHud.style.gridTemplateColumns = `repeat(${visCount}, minmax(0, 1fr))`;
         }
 
         const usedMW = hubDefenseState.turrets.reduce((s, t) => s + t.mw, 0) + hubDefenseState.barricades.reduce((s, b) => s + b.mw, 0);
@@ -3585,6 +3282,40 @@ window.addEventListener('error', function(ev) {
         if (mechSpecial && state.vehicleType === 'mech') mechSpecial.innerHTML = `✦<br>${mechFlightCooldown>0?Math.ceil(mechFlightCooldown)+'s':'SPECIAL'}`;
         const tankSpecial = document.getElementById('btn-tank-special');
         if (tankSpecial && state.vehicleType === 'tank') tankSpecial.innerHTML = `✦<br>${tankAbilityCooldown>0?Math.ceil(tankAbilityCooldown)+'s':'SPECIAL'}`;
+
+        // Context-smart touch buttons & desktop control bar
+        if (rightActions && state.vehicleType === 'none') {
+          const bScope = document.getElementById('btn-scope');
+          const bJump = document.getElementById('btn-jump');
+          const bReload = document.getElementById('btn-reload');
+          const bSwap = document.getElementById('btn-swap');
+          const bSprint = document.getElementById('btn-sprint');
+          const bErase = document.getElementById('btn-erase');
+          const bFire = document.getElementById('btn-fire');
+          const nonCombat = state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6;
+          rightActions.classList.toggle('mode-simple', nonCombat);
+          if (bScope) bScope.style.display = (!nonCombat && state.weaponMode === 'gun' && (state.sector === 0 || state.sector === 1 || state.sector === 5)) ? 'flex' : 'none';
+          if (bReload) bReload.style.display = (!nonCombat && state.weaponMode === 'gun') ? 'flex' : 'none';
+          if (bSwap) {
+            bSwap.style.display = nonCombat ? 'none' : 'flex';
+            bSwap.innerHTML = state.weaponMode === 'gun' ? '⚔️<br>MELEE' : '🔫<br>GUN';
+          }
+          if (bErase) bErase.style.display = nonCombat ? 'none' : 'flex';
+          if (bSprint) {
+            bSprint.style.display = nonCombat ? 'flex' : 'none';
+            bSprint.innerHTML = state.sector === 2 ? '⚡<br>DRIFT' : '💨<br>SPRINT';
+          }
+          if (bJump) bJump.style.display = state.sector === 2 ? 'none' : 'flex';
+          if (bFire) {
+            bFire.innerHTML = state.sector === 2 ? '🎁<br>ITEM'
+              : state.sector === 4 ? '⚽<br>KICK'
+              : state.sector === 3 ? '🔦<br>BEAM'
+              : state.sector === 6 ? '💨<br>DASH'
+              : state.weaponMode === 'melee' ? '⚔️<br>SLASH'
+              : '🔥<br>FIRE';
+          }
+        }
+        if (window.updateControlsUi) window.updateControlsUi();
       }
 
       async function buildSector(idx) {
@@ -4872,6 +4603,8 @@ window.addEventListener('error', function(ev) {
       function damageEnemy(en, amount) {
         if (!en || en.hp <= 0) return;
         FX_hit(en, amount);
+        const chHit = document.getElementById('crosshair');
+        if (chHit) { chHit.classList.add('hit'); clearTimeout(chHit._ht); chHit._ht = setTimeout(() => chHit.classList.remove('hit'), 130); }
         en.hp = Math.max(0, en.hp - amount);
         try { if (amount >= 180 || en.isBoss) META.hitStop(en.isBoss ? 0.08 : 0.05); } catch (e) {}
         try { en.__flinch = 0.32; en.__flash = 0.22; } catch (e) {}
@@ -4904,6 +4637,7 @@ window.addEventListener('error', function(ev) {
           } else {
             showToast(`💥 Defeated ${en.name}! (+${reward} Coins)`);
           }
+          try { window.NUGGIE_STORY && NUGGIE_STORY.onEnemyKill(en); } catch (e) {}
         }
       }
 
@@ -4936,11 +4670,18 @@ window.addEventListener('error', function(ev) {
         });
       }
 
-      window.switchSector = function(idx) { buildSectorSafely(idx); };
+      window.switchSector = function(idx) {
+        if (window.NUGGIE_STORY && !NUGGIE_STORY.canEnterSector(idx)) {
+          showToast(`🔒 ${NUGGIE_STORY.getSectorLockReason(idx)}`);
+          return;
+        }
+        buildSectorSafely(idx);
+      };
 
       function maybeStartRuntime() {
         if (runtimeStarted || !window.__studioIntroEnded || sectorLoading) return;
         runtimeStarted = true;
+        if (window.updateControlsUi) window.updateControlsUi();
         requestAnimationFrame(animate);
       }
 
@@ -5158,7 +4899,7 @@ window.addEventListener('error', function(ev) {
           const rt = gp.buttons[7] && gp.buttons[7].value || 0;
           if (rt > 0.35 && window.fireAction) window.fireAction();
           const lt = gp.buttons[6] && gp.buttons[6].value || 0;
-          if (lt > 0.5 && window.triggerHellSender) { if (!padPrev[6]) window.triggerHellSender(); }
+          if (lt > 0.5 && window.triggerSpecialAction) { if (!padPrev[6]) window.triggerSpecialAction(); }
           padPrev[6] = lt > 0.5;
           return out;
         }
@@ -5296,6 +5037,10 @@ window.addEventListener('error', function(ev) {
               d.veil.material.opacity = (WORLD.cleared[d.i] ? .4 : .12) + Math.sin(t * 2 + d.i) * .06;
               if (state.hubDoorCooldown <= 0 && Math.hypot(player.root.position.x - d.x, player.root.position.z - d.z) < 2.6) {
                 state.hubDoorCooldown = 4;
+                if (window.NUGGIE_STORY && !NUGGIE_STORY.canEnterSector(d.i)) {
+                  showToast(`🔒 ${NUGGIE_STORY.getSectorLockReason(d.i)}`);
+                  return;
+                }
                 window.hitStop(0.05);
                 showToast('🌀 Entering ' + SECTOR_NAMES[d.i] + '...');
                 window.switchSector(d.i);
@@ -5350,6 +5095,7 @@ window.addEventListener('error', function(ev) {
             9: 'City breach. Something enormous inbound.', 10: "Train's moving. Don't miss the gap.", 11: 'It wears your face.'
           };
           if (idx === 0) buildHubDoors();
+        try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorEnter(idx); } catch (e) {}
           if (idx === 7) radio('The garden keeps a marker for every knockout. ' + (WORLD.deaths[7] || 0) + ' so far.', true);
           else radio(tag[idx] || 'Moving.', true);
         }
@@ -5357,16 +5103,16 @@ window.addEventListener('error', function(ev) {
         // ---------------- accessors ----------------
         function runActive() { return !!RUN.relic; }
         const f = {
-          speedMult: () => 1 + .06 * vl('speed'),
-          hpMult: () => 1 + .07 * vl('hp'),
-          dmgMult: () => (1 + .08 * vl('dmg')) * (relicOn('glass') ? 1.6 : 1),
-          magMult: () => 1 + .15 * vl('mag'),
+          speedMult: () => 1,
+          hpMult: () => 1,
+          dmgMult: () => (relicOn('glass') ? 1.6 : 1),
+          magMult: () => 1,
           coinMult: () => (relicOn('horde') ? 1.8 : 1) * (relicOn('fog') ? 2 : 1) * (relicOn('glass') ? 1.5 : 1) * (relicOn('melee') ? 1.25 : 1) * (relicOn('lowgrav') ? 1.15 : 1),
-          extraJumps: () => vl('jump'),
-          gravity: () => relicOn('lowgrav') ? .45 : 1,
-          enemyRate: () => relicOn('horde') ? 1.45 : 1,
+          extraJumps: () => UPG.extraJumps(),
+          gravity: () => (relicOn('lowgrav') || (window.NUGGIE_STORY && NUGGIE_STORY.getSandboxFlags().lowGrav)) ? .45 : 1,
+          enemyRate: () => (relicOn('horde') ? 1.45 : 1) * (window.NUGGIE_STORY ? NUGGIE_STORY.getEnemyRateMult() : 1),
           rewardMult: () => 1,
-          incoming: () => relicOn('glass') ? 2 : 1,
+          incoming: () => (relicOn('glass') ? 2 : 1) * (window.NUGGIE_STORY ? NUGGIE_STORY.getIncomingDmgMult() : 1),
           meleeOnly: () => relicOn('melee'),
           meleeMult: () => relicOn('melee') ? 1.6 : 1
         };
@@ -5387,6 +5133,10 @@ window.addEventListener('error', function(ev) {
         }
         if (state.vehicleType !== 'none') {
           window.exitVehicle();
+          return;
+        }
+        if (state.weaponMode === 'gun' && window.NUGGIE_STORY && !NUGGIE_STORY.canUseFeature('melee')) {
+          showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason('melee')}`);
           return;
         }
         state.weaponMode = state.weaponMode === 'gun' ? 'melee' : 'gun';
@@ -5424,14 +5174,14 @@ window.addEventListener('error', function(ev) {
       };
 
       window.unjamOrRepairGun = function() {
-        const gun = GUN_MODELS[state.selectedGunIdx];
+        const gun = GUN_MODELS[state.selectedGunIdx] || GUN_MODELS[0];
         state.maxAmmo = Math.round(gun.magSize * UPG.mag());
         state.ammo = state.maxAmmo;
         state.reloadingTimer = 0;
         state.gunJammed = false;
         state.gunCondition = 100;
         updateHud();
-        showToast(`🔄 Reloaded ${gun.name} (${state.ammo}/${state.maxAmmo}) & Tuned to 100%!`);
+        showToast(`🔄 Reloaded ${gun.name} (${state.ammo}/${state.maxAmmo})!`);
       };
 
       window.togglePocketNuggie = function() {
@@ -5455,28 +5205,44 @@ window.addEventListener('error', function(ev) {
           showToast('⚠️ Tanks and mechs are available in Central Camp and Combat Arenas!');
           return;
         }
+        const canTank = !window.NUGGIE_STORY || NUGGIE_STORY.canUseFeature('tank');
+        const canMech = !window.NUGGIE_STORY || NUGGIE_STORY.canUseFeature('mech');
+        if (!canTank && !canMech) {
+          showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason('tank')}`);
+          return;
+        }
 
         if (state.vehicleType === 'none' || state.vehicleType === 'boat') {
-          state.vehicleType = 'tank';
+          state.vehicleType = canTank ? 'tank' : 'mech';
           state.mechFlying = false;
           vehicleRig.visible = true;
           player.gunMesh.visible = false;
           player.bladeMesh.visible = false;
           rebuildVehicleMesh();
-              updateHud();
-          showToast(`🚜 Driving ${TANK_MODELS[state.selectedTankIdx].name}! WASD / arrows to drive • E to exit`);
+          try { window.NUGGIE_STORY && NUGGIE_STORY.onVehicleEnter(state.vehicleType); } catch (e) {}
+          updateHud();
+          showToast(state.vehicleType === 'tank'
+            ? `🚜 Driving ${TANK_MODELS[state.selectedTankIdx].name}! WASD to drive • E to exit`
+            : `🤖 Piloting ${MECH_MODELS[state.selectedMechIdx].name}! WASD to move • Space to fly • E to exit`);
         } else if (state.vehicleType === 'tank') {
+          if (!canMech) {
+            window.exitVehicle();
+            showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason('mech')}`);
+            return;
+          }
           state.vehicleType = 'mech';
           state.mechFlying = false;
           vehicleRig.visible = true;
           rebuildVehicleMesh();
-          showToast(`🤖 Piloting ${MECH_MODELS[state.selectedMechIdx].name}! WASD / arrows to move • FLY to hover • E to exit`);
+          try { window.NUGGIE_STORY && NUGGIE_STORY.onVehicleEnter('mech'); } catch (e) {}
+          showToast(`🤖 Piloting ${MECH_MODELS[state.selectedMechIdx].name}! WASD to move • Space to fly • E to exit`);
         } else if (state.vehicleType === 'mech') {
+          if (!canTank) { window.exitVehicle(); return; }
           state.vehicleType = 'tank';
           state.mechFlying = false;
           vehicleRig.visible = true;
           rebuildVehicleMesh();
-          showToast(`🚜 Driving ${TANK_MODELS[state.selectedTankIdx].name}! WASD / arrows to drive • E to exit`);
+          showToast(`🚜 Driving ${TANK_MODELS[state.selectedTankIdx].name}! WASD to drive • E to exit`);
         } else {
           window.exitVehicle();
           return;
@@ -5745,6 +5511,24 @@ window.addEventListener('error', function(ev) {
         showToast('💥 30-30-30 SHOCKWAVE NOVA!');
       };
 
+      window.triggerSpecialAction = function() {
+        if (state.vehicleType === 'mech') { window.triggerMechSignature(); return; }
+        if (state.vehicleType === 'tank') { window.triggerTankAbility(); return; }
+        if (state.vehicleType === 'boat') { window.activateBoatAbility(); return; }
+        if (state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6) {
+          window.fireAction();
+          return;
+        }
+        if (window.NUGGIE_STORY && !NUGGIE_STORY.canUseFeature('special')) {
+          showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason('special')}`);
+          return;
+        }
+        window.triggerEraseAbility();
+        if (typeof L === 'function' && L('aNova') && AP.nova <= 0) {
+          UPG.nova();
+        }
+      };
+
       window.triggerEraseAbility = function() {
         if (state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6) {
           showToast('⚠️ Combat abilities disabled in this non-fighting mode!');
@@ -5957,6 +5741,16 @@ window.addEventListener('error', function(ev) {
         }
 
         const mod = MOD_MODELS[state.selectedModIdx];
+        const aimInfo = computeSmartAimPoint(player.root.position.clone().add(new THREE.Vector3(0, state.vehicleType === 'mech' ? 4.2 : 1.15, 0)));
+        if (state.vehicleType === 'none' && !SC.on) {
+          const faceDx = aimInfo.point.x - player.root.position.x;
+          const faceDz = aimInfo.point.z - player.root.position.z;
+          if (faceDx * faceDx + faceDz * faceDz > 0.05) {
+            player.root.rotation.y = Math.atan2(faceDx, faceDz);
+            lastFireAimYaw = player.root.rotation.y;
+            fireFaceHoldTimer = 0.45;
+          }
+        }
         const forward = new THREE.Vector3(Math.sin(player.root.rotation.y), 0, Math.cos(player.root.rotation.y)).normalize();
 
         // Directional Melee Sword / Hammer / Scythe Slash (Forward Cleave Arc + Knockback + Bullet Parry!)
@@ -6005,11 +5799,16 @@ window.addEventListener('error', function(ev) {
           .add(new THREE.Vector3(0, state.vehicleType === 'mech' ? 4.2 : 1.15, 0))
           .addScaledVector(forward, 1.45);
 
-        let aimDir = forward.clone();
+        let aimDir = aimInfo.point.clone().sub(muzzlePos);
+        if (aimDir.lengthSq() < 0.01) aimDir.copy(forward);
+        else aimDir.normalize();
+
         if (SC.on && state.vehicleType === 'none') {
           aimDir.copy(SC.dir); muzzlePos.copy(SC.eye).addScaledVector(SC.dir, 1.0);
           SC.kick += GUN_MODELS[state.selectedGunIdx].archetype === 'sniper' ? 0.02 : 0.007;
         }
+        const ch = document.getElementById('crosshair');
+        if (ch) { ch.classList.add('firing'); clearTimeout(ch._ft); ch._ft = setTimeout(() => ch.classList.remove('firing'), 90); }
 
         // AUTO-AIM TARGET LOCK: Strictly restricted to Gundam Mech Piloting!
         if (state.vehicleType === 'mech') {
@@ -6073,13 +5872,18 @@ window.addEventListener('error', function(ev) {
             showToast(`🔄 Magazine Empty! Reloading ${gun.name}...`);
             return;
           }
-          state.ammo--; AP.s.shots++;
-          state.gunCondition = Math.max(20, state.gunCondition - 0.15);
-          state.gunRecoil = gun.archetype === 'sniper' ? 0.35 : gun.archetype === 'heavy' ? 0.28 : 0.14;
-          if (state.ammo === 0) {
-            state.reloadingTimer = gun.reloadTime * UPG.reload();
-            showToast(`🔄 Auto-reloading ${gun.name}...`);
+          const infAmmo = !!(window.NUGGIE_STORY && NUGGIE_STORY.getSandboxFlags().infAmmo);
+          if (!infAmmo) {
+            state.ammo--; AP.s.shots++;
+            if (state.ammo === 0) {
+              state.reloadingTimer = gun.reloadTime * UPG.reload();
+              showToast(`🔄 Auto-reloading ${gun.name}...`);
+            }
+          } else {
+            AP.s.shots++;
           }
+          state.gunRecoil = gun.archetype === 'sniper' ? 0.35 : gun.archetype === 'heavy' ? 0.28 : 0.14;
+          try { window.NUGGIE_STORY && NUGGIE_STORY.onPlayerShot(); } catch (e) {}
           updateHud();
         }
 
@@ -6135,9 +5939,16 @@ window.addEventListener('error', function(ev) {
       // ========================================================
       window.closeModal = function(id) {
         document.getElementById(id).classList.remove('open');
+        if (window.updateControlsUi) window.updateControlsUi();
       };
 
       window.openShopModal = function(tab) {
+        if (window.NUGGIE_STORY && !NUGGIE_STORY.canUseFeature('shops')) {
+          showToast(`🔒 ${NUGGIE_STORY.getFeatureLockReason('shops')}`);
+          return;
+        }
+        if (document.pointerLockElement && document.exitPointerLock) { try { document.exitPointerLock(); } catch (_) {} }
+        if (window.stopFiring) window.stopFiring();
         document.getElementById('shop-modal').classList.add('open');
         window.renderShopTab(tab || 'guns');
       };
@@ -6145,55 +5956,61 @@ window.addEventListener('error', function(ev) {
       window.renderShopTab = function(tab) {
         const grid = document.getElementById('shop-grid');
         grid.innerHTML = '';
+        ['guns', 'melee', 'mods', 'tanks', 'mechs', 'boats'].forEach(t => {
+          const tb = document.getElementById(`shop-tab-${t}`);
+          if (tb) tb.classList.toggle('active', t === tab);
+        });
         let list = GUN_MODELS;
-        let basePrice = 250;
-        let stepPrice = 120;
         let selectedIdx = state.selectedGunIdx;
 
-        if (tab === 'melee') {
-          list = MELEE_MODELS; basePrice = 400; stepPrice = 220; selectedIdx = state.selectedMeleeIdx;
-        } else if (tab === 'mods') {
-          list = MOD_MODELS; basePrice = 350; stepPrice = 180; selectedIdx = state.selectedModIdx;
-        } else if (tab === 'tanks') {
-          list = TANK_MODELS; basePrice = 1200; stepPrice = 300; selectedIdx = state.selectedTankIdx;
-        } else if (tab === 'mechs') {
-          list = MECH_MODELS; basePrice = 2500; stepPrice = 650; selectedIdx = state.selectedMechIdx;
-        } else if (tab === 'boats') {
-          list = BOAT_MODELS; basePrice = 1000; stepPrice = 280; selectedIdx = state.selectedBoatIdx;
-        }
+        if (tab === 'melee') { list = MELEE_MODELS; selectedIdx = state.selectedMeleeIdx; }
+        else if (tab === 'mods') { list = MOD_MODELS; selectedIdx = state.selectedModIdx; }
+        else if (tab === 'tanks') { list = TANK_MODELS; selectedIdx = state.selectedTankIdx; }
+        else if (tab === 'mechs') { list = MECH_MODELS; selectedIdx = state.selectedMechIdx; }
+        else if (tab === 'boats') { list = BOAT_MODELS; selectedIdx = state.selectedBoatIdx; }
 
+        const isFree = !!(window.NUGGIE_STORY && NUGGIE_STORY.isFreeMode());
         const ownedSet = state.owned[tab] || new Set([0]);
 
         list.forEach((item, i) => {
-          const isOwned = ownedSet.has(i);
+          const lockInfo = !isFree && window.NUGGIE_STORY ? NUGGIE_STORY.getShopLockInfo(tab, i) : null;
+          const isLocked = !!(lockInfo && lockInfo.locked);
+          const isOwned = isFree || ownedSet.has(i);
           const isEquipped = isOwned && selectedIdx === i;
-          const cost = i === 0 ? 0 : basePrice + i * stepPrice;
+          const cost = isFree ? 0 : (item.price !== undefined ? item.price : (i === 0 ? 0 : 400 + i * 250));
+          const rolePill = item.role ? `<span class="shop-role">${item.role}</span>` : '';
           const statTag = tab === 'guns'
             ? `DMG ${item.dmg} • Mag ${item.magSize} • ${item.ability || ''}`
             : tab === 'melee'
             ? `DMG ${item.dmg} • Reach ${item.reach}m`
             : tab === 'mods'
             ? `+${item.bonusDmg} Bonus DMG`
-            : `DMG ${item.dmg} • SPD ${item.speed}`;
+            : `DMG ${item.dmg} • SPD ${item.speed}${item.ability ? ' • ' + item.ability : ''}`;
 
           const btn = document.createElement('button');
-          btn.className = 'ui-btn text-left p-3 rounded-xl flex items-center justify-between gap-2';
+          btn.className = 'ui-btn text-left p-3 rounded-xl flex items-center justify-between gap-2' + (isLocked ? ' opacity-60' : '');
           btn.innerHTML = `
             <div>
-              <div class="font-black text-slate-100">${item.name}</div>
-              <div class="text-[10px] text-slate-400">${statTag}</div>
+              <div class="font-black text-slate-100 flex items-center gap-2 flex-wrap">${item.name} ${rolePill}</div>
+              <div class="text-[10px] text-slate-400 mt-0.5">${isLocked ? `🔒 ${lockInfo.reason}` : statTag}</div>
             </div>
-            <span class="${isEquipped ? 'text-emerald-300' : isOwned ? 'text-sky-300' : 'text-amber-300'} font-black">
-              ${isEquipped ? 'EQUIPPED' : isOwned ? 'EQUIP' : `🪙 ${cost.toLocaleString()}`}
+            <span class="${isLocked ? 'text-rose-300' : isEquipped ? 'text-emerald-300' : isOwned ? 'text-sky-300' : 'text-amber-300'} font-black whitespace-nowrap">
+              ${isLocked ? '🔒 LOCKED' : isEquipped ? 'EQUIPPED' : isOwned ? (isFree ? 'FREE EQUIP' : 'EQUIP') : `🪙 ${cost.toLocaleString()}`}
             </span>`;
 
           btn.onclick = () => {
+            if (isLocked) {
+              showToast(`🔒 ${lockInfo.reason}`);
+              return;
+            }
             if (!isOwned) {
               if (state.coins < cost) {
-                showToast(`❌ Need 🪙 ${cost.toLocaleString()} Coins! Defeat enemies, open chests or win races!`);
+                showToast(`❌ Need 🪙 ${cost.toLocaleString()} Coins! Complete Story goals, chests or minigames!`);
                 return;
               }
               state.coins -= cost;
+              ownedSet.add(i);
+            } else {
               ownedSet.add(i);
             }
 
@@ -6226,6 +6043,7 @@ window.addEventListener('error', function(ev) {
               player.gunMesh.visible = false;
               player.bladeMesh.visible = false;
               rebuildVehicleMesh();
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onVehicleEnter('tank'); } catch (e) {}
               updateHud();
             } else if (tab === 'mechs') {
               state.selectedMechIdx = i;
@@ -6235,6 +6053,7 @@ window.addEventListener('error', function(ev) {
               player.gunMesh.visible = false;
               player.bladeMesh.visible = false;
               rebuildVehicleMesh();
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onVehicleEnter('mech'); } catch (e) {}
               updateHud();
             } else if (tab === 'boats') {
               state.selectedBoatIdx = i;
@@ -6249,8 +6068,10 @@ window.addEventListener('error', function(ev) {
                 player.root.rotation.y = Math.PI;
                 camYaw = Math.PI;
               }
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onVehicleEnter('boat'); } catch (e) {}
             }
             updateHud();
+            try { window.NUGGIE_STORY && NUGGIE_STORY.saveProgress(); } catch (e) {}
             showToast(`✅ ${isOwned ? 'Equipped' : 'Unlocked & Deployed'} ${item.name}!`);
             closeModal('shop-modal');
           };
@@ -6258,7 +6079,38 @@ window.addEventListener('error', function(ev) {
         });
       };
 
+      window.autoEquipBest = function() {
+        const isFree = !!(window.NUGGIE_STORY && NUGGIE_STORY.isFreeMode());
+        const pickBest = (tab, list, scoreFn) => {
+          const owned = state.owned[tab] || new Set([0]);
+          let bestIdx = 0, bestScore = -1;
+          list.forEach((it, i) => {
+            const unlocked = isFree || (owned.has(i) && !(window.NUGGIE_STORY && NUGGIE_STORY.getShopLockInfo(tab, i)?.locked));
+            if (unlocked && scoreFn(it) > bestScore) { bestScore = scoreFn(it); bestIdx = i; }
+          });
+          return bestIdx;
+        };
+        state.selectedGunIdx = pickBest('guns', GUN_MODELS, g => g.dmg);
+        state.selectedMeleeIdx = pickBest('melee', MELEE_MODELS, m => m.dmg);
+        state.selectedModIdx = pickBest('mods', MOD_MODELS, m => m.bonusDmg);
+        state.selectedTankIdx = pickBest('tanks', TANK_MODELS, t => t.dmg);
+        state.selectedMechIdx = pickBest('mechs', MECH_MODELS, m => m.dmg);
+        state.selectedBoatIdx = pickBest('boats', BOAT_MODELS, b => b.dmg);
+        const gun = GUN_MODELS[state.selectedGunIdx] || GUN_MODELS[0];
+        state.maxAmmo = Math.round(gun.magSize * UPG.mag());
+        state.ammo = state.maxAmmo;
+        state.reloadingTimer = 0;
+        rebuildEquippedWeaponMeshes(player, state.selectedGunIdx, state.selectedMeleeIdx);
+        if (state.vehicleType !== 'none') rebuildVehicleMesh();
+        updateHud();
+        try { window.NUGGIE_STORY && NUGGIE_STORY.saveProgress(); } catch (e) {}
+        showToast(`⚡ Auto-Equipped Best Loadout: ${gun.name} + ${MELEE_MODELS[state.selectedMeleeIdx].name}!`);
+        closeModal('shop-modal');
+      };
+
       window.openBoutiqueModal = function(tab) {
+        if (document.pointerLockElement && document.exitPointerLock) { try { document.exitPointerLock(); } catch (_) {} }
+        if (window.stopFiring) window.stopFiring();
         document.getElementById('boutique-modal').classList.add('open');
         window.renderBoutiqueTab(tab || 'skins');
       };
@@ -6270,10 +6122,11 @@ window.addEventListener('error', function(ev) {
         const ownedSet = state.owned[tab] || new Set([0]);
         const selectedIdx = tab === 'skins' ? state.selectedSkinIdx : tab === 'drip' ? state.selectedDripIdx : state.selectedEmoteIdx;
 
+        const isFree = !!(window.NUGGIE_STORY && NUGGIE_STORY.isFreeMode());
         list.forEach((item, i) => {
-          const isOwned = ownedSet.has(i);
+          const isOwned = isFree || ownedSet.has(i);
           const isEquipped = isOwned && selectedIdx === i;
-          const cost = i === 0 ? 0 : (item.price !== undefined ? item.price : (tab === 'skins' ? 400 + i * 150 : tab === 'drip' ? 350 + i * 140 : 300 + i * 120));
+          const cost = isFree || i === 0 ? 0 : (item.price !== undefined ? item.price : (tab === 'skins' ? 400 + i * 150 : tab === 'drip' ? 350 + i * 140 : 300 + i * 120));
 
           const btn = document.createElement('button');
           btn.className = 'ui-btn text-left p-3 rounded-xl flex items-center justify-between';
@@ -6324,10 +6177,199 @@ window.addEventListener('error', function(ev) {
       };
 
       // ========================================================
-      // INPUT CONTROLS: VIRTUAL JOYSTICK, KEYBOARD & SPHERICAL CAMERA
+      // USER-FRIENDLY INPUT CONTROLS: PC MOUSE-LOOK, FLOATING JOYSTICK,
+      // UNIVERSAL HOTKEYS, SMART AIM-ASSIST & COMFORT SETTINGS
       // ========================================================
+      const CTRL_LS_KEY = 'nuggies_ctrl_v1';
+      const isCoarseDefault = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      const CTRL = Object.assign({
+        mouseLook: !isCoarseDefault,
+        sensitivity: 1.0,
+        invertY: false,
+        aimAssist: true,
+        autoFire: false,
+        touchMode: 'auto' // 'auto' | 'on' | 'off'
+      }, (() => { try { return JSON.parse(localStorage.getItem(CTRL_LS_KEY) || '{}'); } catch (_) { return {}; } })());
+      window.CTRL = CTRL;
+      function saveCtrl() { try { localStorage.setItem(CTRL_LS_KEY, JSON.stringify(CTRL)); } catch (_) {} }
+
+      let detectedInput = isCoarseDefault ? 'touch' : 'desktop';
+      let touchSprintHeld = false;
+      let autoFireCd = 0;
+      let crosshairCheckAcc = 0;
+      let fireFaceHoldTimer = 0;
+      let lastFireAimYaw = 0;
+      let mouseNdc = { x: 0, y: 0 };
+      let rightDragMoved = false;
+      let rightDragDown = false;
+      let lockedEnemyRef = null;
+      let targetLockRing = null;
+      const aimRaycaster = new THREE.Raycaster();
+      const aimTmpVec = new THREE.Vector3();
+
+      function findScreenLockTarget(maxDist) {
+        const useCursorNdc = detectedInput === 'desktop' && document.pointerLockElement !== canvas && !CTRL.mouseLook;
+        const cx = useCursorNdc ? mouseNdc.x : 0;
+        const cy = useCursorNdc ? mouseNdc.y : 0;
+        const maxRad = detectedInput === 'touch' ? 0.34 : 0.25;
+        let best = null, bestScore = Infinity;
+        const pp = player.root.position;
+        for (let i = 0; i < enemies.length; i++) {
+          const en = enemies[i];
+          if (!en || en.hp <= 0 || !en.root) continue;
+          const tp = aimTmpVec.copy(en.root.position);
+          tp.y += en.isBoss ? 2.2 : 1.15;
+          const dist = tp.distanceTo(pp);
+          if (dist < 1.0 || dist > (maxDist || 92)) continue;
+          tp.project(camera);
+          if (tp.z < -1 || tp.z > 1) continue;
+          const sDist = Math.hypot(tp.x - cx, tp.y - cy);
+          if (sDist <= maxRad) {
+            const score = sDist * 3.2 + (dist / 92) * 0.45 - (en.isBoss ? 0.08 : 0);
+            if (score < bestScore) { bestScore = score; best = en; }
+          }
+        }
+        return best;
+      }
+
+      function computeSmartAimPoint(muzzleOrigin) {
+        const nonCombat = state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6;
+        if (!nonCombat && window.CTRL && CTRL.aimAssist) {
+          const locked = findScreenLockTarget(92);
+          if (locked) {
+            lockedEnemyRef = locked;
+            const pt = locked.root.position.clone().add(new THREE.Vector3(0, locked.isBoss ? 2.2 : 1.15, 0));
+            return { point: pt, enemy: locked };
+          }
+        }
+        lockedEnemyRef = null;
+        // True 3D raycast from crosshair (or cursor in unlocked Drag mode) so bullets never dive into the dirt!
+        const useCursorNdc = detectedInput === 'desktop' && document.pointerLockElement !== canvas && !CTRL.mouseLook;
+        aimRaycaster.setFromCamera(useCursorNdc ? mouseNdc : { x: 0, y: 0 }, camera);
+        const ray = aimRaycaster.ray;
+        // Intersect with player height plane or pick a crisp point 52m ahead along the crosshair ray
+        let aimPt = ray.origin.clone().addScaledVector(ray.direction, 52);
+        if (ray.direction.y < -0.04) {
+          const targetY = player.root.position.y + 1.1;
+          const tHit = (targetY - ray.origin.y) / ray.direction.y;
+          if (tHit > 4 && tHit < 90) {
+            aimPt = ray.origin.clone().addScaledVector(ray.direction, tHit);
+          }
+        }
+        if (aimPt.y < player.root.position.y + 0.5) aimPt.y = player.root.position.y + 1.05;
+        return { point: aimPt, enemy: null };
+      }
+
+      function updateTargetLockRing(dt, t) {
+        const nonCombat = state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6;
+        const target = (!nonCombat && CTRL.aimAssist) ? findScreenLockTarget(92) : null;
+        lockedEnemyRef = target;
+        const ch = document.getElementById('crosshair');
+        if (ch) ch.classList.toggle('locked-target', !!target);
+        if (!target || !target.root) {
+          if (targetLockRing) targetLockRing.visible = false;
+          return;
+        }
+        if (!targetLockRing || !targetLockRing.parent) {
+          targetLockRing = new THREE.Mesh(
+            new THREE.RingGeometry(0.95, 1.32, 20),
+            new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
+          );
+          targetLockRing.rotation.x = -Math.PI / 2;
+          levelGroup.add(targetLockRing);
+        }
+        targetLockRing.visible = true;
+        const sc = target.isBoss ? 2.1 : 1.05;
+        const pulse = sc * (1 + Math.sin(t * 9) * 0.1);
+        targetLockRing.scale.set(pulse, pulse, 1);
+        targetLockRing.rotation.z += dt * 2.5;
+        targetLockRing.position.set(target.root.position.x, target.root.position.y + 0.16, target.root.position.z);
+      }
+
+      window.setTouchSprint = function(v) {
+        touchSprintHeld = !!v;
+        const b = document.getElementById('btn-sprint');
+        if (b) b.classList.toggle('active-hold', touchSprintHeld);
+      };
+
+      function isAnyOverlayOpen() {
+        if (window.__gameMenuOpen || window.__apOpen) return true;
+        if (document.querySelector('.modal-backdrop.open')) return true;
+        const mm = document.getElementById('meta-modal');
+        if (mm && mm.classList.contains('open')) return true;
+        const si = document.getElementById('studio-intro');
+        if (si && si.style.display !== 'none' && !window.__studioIntroEnded) return true;
+        return false;
+      }
+
+      function applyInputMode() {
+        const useDesktop = CTRL.touchMode === 'off' ? true : CTRL.touchMode === 'on' ? false : detectedInput === 'desktop';
+        document.body.classList.toggle('input-desktop', useDesktop);
+        document.body.classList.toggle('input-touch', !useDesktop);
+      }
+
+      function findAimAssistTarget(origin, dir, maxDist, minDot) {
+        let best = null;
+        let bestScore = -1;
+        const dNorm = dir.clone().normalize();
+        for (let i = 0; i < enemies.length; i++) {
+          const en = enemies[i];
+          if (!en || en.hp <= 0 || !en.root) continue;
+          const targetPt = en.root.position.clone().add(new THREE.Vector3(0, en.isBoss ? 2.4 : 1.15, 0));
+          const toEn = targetPt.sub(origin);
+          const dist = toEn.length();
+          if (dist < 1.2 || dist > maxDist) continue;
+          const dot = toEn.divideScalar(dist).dot(dNorm);
+          if (dot >= minDot) {
+            const score = dot * 2.2 - (dist / maxDist) * 0.5 + (en.isBoss ? 0.12 : 0);
+            if (score > bestScore) { bestScore = score; best = en; }
+          }
+        }
+        return best;
+      }
+
+      window.updateControlsUi = function() {
+        applyInputMode();
+        const nonCombat = state.sector === 2 || state.sector === 3 || state.sector === 4 || state.sector === 6;
+        const locked = document.pointerLockElement === canvas;
+        document.body.classList.toggle('pointer-locked', locked);
+        const showCh = !nonCombat && (state.vehicleType !== 'none' || state.weaponMode === 'gun') && (document.body.classList.contains('input-desktop') || locked);
+        document.body.classList.toggle('show-crosshair', showCh);
+        document.body.classList.toggle('show-lock-hint', document.body.classList.contains('input-desktop') && CTRL.mouseLook && !locked && !isAnyOverlayOpen());
+
+        const bar = document.getElementById('pc-control-bar');
+        if (bar) {
+          const chip = (k, lbl) => `<span class="kchip"><kbd>${k}</kbd> ${lbl}</span>`;
+          let chips = [];
+          if (state.sector === 2) {
+            chips = [chip('WASD', 'Drive'), chip('Shift/Space', 'Drift'), chip(CTRL.mouseLook ? 'L-Click/F' : 'F', 'Item/Boost'), chip('M', 'Map'), chip('H', 'Controls')];
+          } else if (state.sector === 4) {
+            chips = [chip('WASD', 'Run'), chip('Shift', 'Sprint'), chip('Space', 'Jump'), chip(CTRL.mouseLook ? 'L-Click/F' : 'F', 'Power Kick'), chip('H', 'Controls')];
+          } else if (state.sector === 3) {
+            chips = [chip('WASD', 'Move'), chip('Shift', 'Sprint'), chip(CTRL.mouseLook ? 'L-Click/F' : 'F', 'High Beam Stun'), chip('M', 'Map'), chip('H', 'Controls')];
+          } else if (state.sector === 6) {
+            chips = [chip('WASD', 'Move'), chip('Shift', 'Sprint'), chip('Space', 'Jump'), chip('F', 'Dash'), chip('H', 'Controls')];
+          } else if (state.vehicleType === 'mech') {
+            chips = [chip('WASD', 'Pilot'), chip('L-Click/F', 'Beam'), chip('Space', 'Fly'), chip('Q', 'Special'), chip('C', 'Bomb'), chip('X', 'Blade'), chip('E', 'Exit')];
+          } else if (state.vehicleType === 'tank') {
+            chips = [chip('WASD', 'Drive'), chip('L-Click/F', 'Cannon'), chip('Q', 'Special'), chip('E', 'Exit'), chip('H', 'Controls')];
+          } else if (state.vehicleType === 'boat') {
+            chips = [chip('WASD', 'Sail'), chip('L-Click/F', 'Deck Guns'), chip('Q', 'Ability'), chip('E', 'Exit'), chip('H', 'Controls')];
+          } else {
+            chips = [
+              chip('WASD', 'Move'), chip('Shift', 'Sprint'), chip('Space', 'Jump'),
+              chip(CTRL.mouseLook ? 'L-Click' : 'F', state.weaponMode === 'melee' ? 'Slash' : 'Fire'),
+              chip('R-Click', 'Scope'), chip('1/2', 'Gun/Melee'), chip('Q', 'Special'),
+              chip('T', 'Vehicle'), chip('M', 'Map'), chip('B', 'Shop'), chip('H', 'Help')
+            ];
+          }
+          bar.innerHTML = chips.join('');
+        }
+      };
+
       const joyZone = document.getElementById('joy-zone');
       const joyKnob = document.getElementById('joy-knob');
+      const joyTouchPad = document.getElementById('joy-touch-pad');
       let joyPointerId = null;
       let joyTouchId = null;
       let joyVec = { x: 0, y: 0 };
@@ -6365,17 +6407,42 @@ window.addEventListener('error', function(ev) {
         joyVec.x = 0;
         joyVec.y = 0;
         joyKnob.style.transform = 'translate(0px, 0px)';
+        joyZone.classList.remove('floating-active');
+        joyZone.style.left = '';
+        joyZone.style.top = '';
+        joyZone.style.bottom = '';
       }
 
-      joyZone.addEventListener('pointerdown', (e) => {
+      function beginJoystick(e, floatToFinger) {
         e.preventDefault();
         e.stopPropagation();
+        if (e.pointerType === 'touch') { detectedInput = 'touch'; window.updateControlsUi(); }
         joyPointerId = e.pointerId;
-        if (joyZone.setPointerCapture) {
-          try { joyZone.setPointerCapture(e.pointerId); } catch (_) {}
+        if (floatToFinger) {
+          const size = joyZone.offsetWidth || 112;
+          const x = Math.max(8, Math.min(window.innerWidth * 0.45 - size / 2, e.clientX - size / 2));
+          const y = Math.max(window.innerHeight * 0.42, Math.min(window.innerHeight - size - 8, e.clientY - size / 2));
+          joyZone.style.left = `${x}px`;
+          joyZone.style.top = `${y}px`;
+          joyZone.style.bottom = 'auto';
+        }
+        joyZone.classList.add('floating-active');
+        if (e.currentTarget && e.currentTarget.setPointerCapture) {
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
         }
         applyJoystickCoords(e.clientX, e.clientY);
-      });
+      }
+
+      joyZone.addEventListener('pointerdown', (e) => beginJoystick(e, false));
+      if (joyTouchPad) {
+        joyTouchPad.addEventListener('pointerdown', (e) => {
+          if (joyPointerId !== null) return;
+          beginJoystick(e, true);
+        });
+        joyTouchPad.addEventListener('pointermove', (e) => {
+          if (e.pointerId === joyPointerId) { e.preventDefault(); applyJoystickCoords(e.clientX, e.clientY); }
+        });
+      }
       joyZone.addEventListener('pointermove', (e) => {
         if (e.pointerId === joyPointerId) {
           e.preventDefault();
@@ -6389,36 +6456,103 @@ window.addEventListener('error', function(ev) {
       }
       joyZone.addEventListener('pointerup', resetJoystick);
       joyZone.addEventListener('pointercancel', resetJoystick);
+      if (joyTouchPad) {
+        joyTouchPad.addEventListener('pointerup', resetJoystick);
+        joyTouchPad.addEventListener('pointercancel', resetJoystick);
+      }
       window.addEventListener('pointerup', resetJoystick);
       window.addEventListener('pointercancel', resetJoystick);
-      window.addEventListener('blur', clearJoystickState);
+      window.addEventListener('blur', () => { clearJoystickState(); window.stopFiring(); window.setTouchSprint(false); Object.keys(keys).forEach(k => { keys[k] = false; }); });
 
-      // True Spherical Camera Orbit with Multi-Touch Pointer Isolation
+      // True Spherical Camera Orbit: Pointer Lock Mouse-Look (PC) + Multi-Touch Drag Fallback
       let camYaw = Math.PI;
       let camPitch = 0.34;
       let camPointerId = null;
       let lastCamX = 0, lastCamY = 0;
 
+      function applyCameraDelta(dx, dy, scale) {
+        const sm = SC.on ? Math.max(0.08, Math.tan(camera.fov * Math.PI / 360) / 0.554) : 1;
+        const sens = (CTRL.sensitivity || 1.0) * (scale || 1);
+        const ySign = CTRL.invertY ? -1 : 1;
+        camYaw -= dx * 0.0045 * sm * sens;
+        if (SC.on) SC.pitch = Math.max(-0.7, Math.min(1.0, SC.pitch - dy * 0.004 * sm * sens * ySign));
+        else camPitch = Math.max(0.08, Math.min(1.28, camPitch + dy * 0.004 * sens * ySign));
+      }
+
+      document.addEventListener('pointerlockchange', () => {
+        if (document.pointerLockElement !== canvas) window.stopFiring();
+        window.updateControlsUi();
+      });
+
       canvas.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') {
+          detectedInput = 'touch';
+          window.updateControlsUi();
+        } else if (e.pointerType === 'mouse') {
+          detectedInput = 'desktop';
+          mouseNdc.x = (e.clientX / window.innerWidth) * 2 - 1;
+          mouseNdc.y = -(e.clientY / window.innerHeight) * 2 + 1;
+          window.updateControlsUi();
+        }
+        if (isAnyOverlayOpen()) return;
+
+        // Right-Click: in Mouse-Look toggles Scope; in Drag-Camera, hold & drag to turn camera (or tap for Scope!)
+        if (e.button === 2) {
+          if (CTRL.mouseLook && document.pointerLockElement === canvas) {
+            toggleScope();
+          } else {
+            rightDragDown = true;
+            rightDragMoved = false;
+            camPointerId = e.pointerId;
+            lastCamX = e.clientX;
+            lastCamY = e.clientY;
+          }
+          return;
+        }
+
+        // Left-Click on PC: ALWAYS fires immediately (zero wasted clicks!)
+        if (e.pointerType === 'mouse' && e.button === 0) {
+          if (CTRL.mouseLook && document.pointerLockElement !== canvas && canvas.requestPointerLock) {
+            try { canvas.requestPointerLock(); } catch (_) {}
+          }
+          window.startFiring();
+          return;
+        }
+
+        // Touch drag on right side of screen orbits camera
         if (camPointerId === null && e.pointerId !== joyPointerId) {
           camPointerId = e.pointerId;
           lastCamX = e.clientX;
           lastCamY = e.clientY;
         }
       });
+
+      window.addEventListener('mousemove', (e) => {
+        mouseNdc.x = (e.clientX / window.innerWidth) * 2 - 1;
+        mouseNdc.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        if (document.pointerLockElement === canvas) {
+          applyCameraDelta(e.movementX || 0, e.movementY || 0, 0.72);
+        }
+      });
+
       window.addEventListener('pointermove', (e) => {
+        if (document.pointerLockElement === canvas) return;
         if (e.pointerId === camPointerId) {
           const dx = e.clientX - lastCamX;
           const dy = e.clientY - lastCamY;
+          if (rightDragDown && Math.hypot(dx, dy) > 3) rightDragMoved = true;
           lastCamX = e.clientX;
           lastCamY = e.clientY;
-          const sm = SC.on ? Math.max(0.08, Math.tan(camera.fov * Math.PI / 360) / 0.554) : 1;
-          camYaw -= dx * 0.0065 * sm;
-          if (SC.on) SC.pitch = Math.max(-0.7, Math.min(1.0, SC.pitch - dy * 0.0055 * sm));
-          else camPitch = Math.max(0.08, Math.min(1.28, camPitch + dy * 0.0055));
+          applyCameraDelta(dx, dy, 1.35);
         }
       });
       window.addEventListener('pointerup', (e) => {
+        if (e.button === 0 && e.pointerType === 'mouse') window.stopFiring();
+        if (e.button === 2 && rightDragDown) {
+          if (!rightDragMoved) toggleScope();
+          rightDragDown = false;
+          rightDragMoved = false;
+        }
         if (e.pointerId === camPointerId) camPointerId = null;
       });
       window.addEventListener('pointercancel', (e) => {
@@ -6427,23 +6561,172 @@ window.addEventListener('error', function(ev) {
 
       const keys = {};
       window.addEventListener('keydown', (e) => {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
         const k = e.key.toLowerCase();
+        if (detectedInput !== 'desktop') { detectedInput = 'desktop'; window.updateControlsUi(); }
+
+        if (k === 'escape') {
+          const cm = document.getElementById('controls-modal');
+          if (cm && cm.classList.contains('open')) { e.preventDefault(); closeControlsModal(); return; }
+          ['shop-modal', 'boutique-modal', 'cinema-modal'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el && el.classList.contains('open')) closeModal(id);
+          });
+          if (window.META) META.close();
+          return;
+        }
+        if ((k === 'h' || e.key === '?') && !e.repeat) {
+          e.preventDefault();
+          const cm = document.getElementById('controls-modal');
+          if (cm && cm.classList.contains('open')) closeControlsModal(); else openControlsModal();
+          return;
+        }
+        if (k === 'm' && !e.repeat) {
+          e.preventDefault();
+          if (window.__gameMenuOpen) closeGameDrawer(); else openGameDrawer('maps');
+          return;
+        }
+        if (k === 'j' && !e.repeat) {
+          e.preventDefault();
+          if (window.NUGGIE_STORY) NUGGIE_STORY.openPrimaryPanel();
+          return;
+        }
+        if (k === 'b' && !e.repeat) {
+          e.preventDefault();
+          const sm = document.getElementById('shop-modal');
+          if (sm && sm.classList.contains('open')) closeModal('shop-modal'); else openShopModal('guns');
+          return;
+        }
+        if (isAnyOverlayOpen()) return;
+
         if (k === ' ' || e.code === 'Space') {
           e.preventDefault();
-          if (!e.repeat) triggerJump();
+          keys[' '] = true;
+          if (!e.repeat) {
+            if (state.vehicleType === 'mech') toggleMechFly();
+            else triggerJump();
+          }
           return;
         }
         keys[k] = true;
-        if (k === 'v') toggleScope();
-        if (k === 'r') unjamOrRepairGun();
-        if (k === 'g') triggerEmote(state.selectedEmoteIdx);
-        if (k === 'f') fireAction();
-        if (k === 'e' && state.vehicleType !== 'none') { e.preventDefault(); exitVehicle(); }
+        if (e.repeat) return;
+        if (k === 'f') { window.startFiring(); }
+        else if (k === 'v') { toggleScope(); }
+        else if (k === 'r') { unjamOrRepairGun(); }
+        else if (k === 'q') { window.triggerSpecialAction(); }
+        else if (k === 'g') { triggerEmote(state.selectedEmoteIdx); }
+        else if (k === 't') { toggleVehicle(); }
+        else if (k === '1' && state.vehicleType === 'none') {
+          if (state.weaponMode !== 'gun') toggleWeaponMode();
+        } else if (k === '2') {
+          if (state.vehicleType === 'mech') triggerMechBlade();
+          else if (state.vehicleType === 'none' && state.weaponMode !== 'melee') toggleWeaponMode();
+        } else if (k === 'x') {
+          if (state.vehicleType === 'mech') triggerMechBlade();
+          else toggleWeaponMode();
+        } else if (k === 'c' && state.vehicleType === 'mech') {
+          triggerMechBomb();
+        } else if (k === 'e' && state.vehicleType !== 'none') {
+          e.preventDefault(); exitVehicle();
+        }
       });
       window.addEventListener('keyup', (e) => {
         const k = e.key.toLowerCase();
+        if (k === ' ' || e.code === 'Space') keys[' '] = false;
         keys[k] = false;
+        if (k === 'f') window.stopFiring();
       });
+
+      // Controls & Comfort Modal API
+      function syncCtrlModalButtons() {
+        const setBtn = (id, text, on) => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.textContent = text;
+          el.classList.toggle('on', !!on);
+        };
+        setBtn('ctrl-mouselook', `🖱️ PC Aim: ${CTRL.mouseLook ? 'Mouse-Look' : 'Drag-Camera'}`, CTRL.mouseLook);
+        setBtn('ctrl-aimassist', `🎯 Smart Aim-Assist: ${CTRL.aimAssist ? 'ON' : 'OFF'}`, CTRL.aimAssist);
+        setBtn('ctrl-autofire', `🔥 Auto-Fire: ${CTRL.autoFire ? 'ON' : 'OFF'}`, CTRL.autoFire);
+        setBtn('ctrl-inverty', `↕️ Invert Y-Axis: ${CTRL.invertY ? 'ON' : 'OFF'}`, CTRL.invertY);
+        const tmLabel = CTRL.touchMode === 'auto' ? 'Auto' : CTRL.touchMode === 'on' ? 'Always On' : 'Hidden';
+        setBtn('ctrl-touchmode', `📱 Touch Buttons: ${tmLabel}`, CTRL.touchMode === 'on');
+        const sl = document.getElementById('ctrl-sens');
+        const sv = document.getElementById('ctrl-sens-val');
+        if (sl) sl.value = String(CTRL.sensitivity);
+        if (sv) sv.textContent = `${Number(CTRL.sensitivity).toFixed(1)}×`;
+      }
+      window.toggleCtrlSetting = function(key) {
+        CTRL[key] = !CTRL[key];
+        if (key === 'mouseLook' && !CTRL.mouseLook && document.pointerLockElement && document.exitPointerLock) {
+          try { document.exitPointerLock(); } catch (_) {}
+        }
+        saveCtrl(); syncCtrlModalButtons(); window.updateControlsUi();
+      };
+      window.cycleTouchMode = function() {
+        CTRL.touchMode = CTRL.touchMode === 'auto' ? 'on' : CTRL.touchMode === 'on' ? 'off' : 'auto';
+        saveCtrl(); syncCtrlModalButtons(); window.updateControlsUi();
+      };
+      window.setCtrlSensitivity = function(val) {
+        CTRL.sensitivity = Math.max(0.4, Math.min(2.2, parseFloat(val) || 1.0));
+        saveCtrl(); syncCtrlModalButtons();
+      };
+      window.renderControlsGuide = function(tab) {
+        ['pc', 'touch', 'pad'].forEach(t => {
+          const b = document.getElementById(`ctrl-tab-${t}`);
+          if (b) b.classList.toggle('active', t === tab);
+        });
+        const guide = document.getElementById('controls-guide');
+        if (!guide) return;
+        const rows = tab === 'pc' ? [
+          ['Move / Drive', 'WASD / Arrows'],
+          ['Aim Camera', CTRL.mouseLook ? 'Move Mouse (Mouse-Look)' : 'Hold Right-Click & Drag'],
+          ['Fire / Slash / Action', 'Hold Left-Click or F (Auto-Locks!)'],
+          ['Scope / Zoom', 'Right-Click / V + Wheel'],
+          ['Sprint / Drift / Breath', 'Hold Shift'],
+          ['Jump / Mech Fly', 'Space'],
+          ['Gun / Melee Switch', '1 / 2 or X / Wheel'],
+          ['Special Ability', 'Q'],
+          ['Reload Gun', 'R (or Auto-Reload)'],
+          ['Tank / Mech Ride', 'T (Exit: E)'],
+          ['Emote Dance', 'G'],
+          ['Maps / Shop / Help', 'M / B / H (Esc: Cursor)']
+        ] : tab === 'touch' ? [
+          ['Move / Steer', 'Touch anywhere on Left half'],
+          ['Look Around', 'Drag anywhere on Right half'],
+          ['Shoot / Slash / Kick', 'Hold big red FIRE button'],
+          ['Gun ↔ Melee', 'Tap ⚔️ SWAP button'],
+          ['Special Ability', 'Tap 🌀 SPECIAL button'],
+          ['Drift / Sprint', 'Hold ⚡ DRIFT / 💨 SPRINT'],
+          ['Easy Aiming', 'Turn ON Aim-Assist & Auto-Fire above!']
+        ] : [
+          ['Move / Camera', 'Left Stick / Right Stick'],
+          ['Fire / Action', 'Right Trigger (RT)'],
+          ['Jump', 'A / Cross'],
+          ['Swap Gun / Melee', 'X / Square'],
+          ['Reload', 'Y / Triangle'],
+          ['Tank / Mech Toggle', 'B / Circle'],
+          ['Scope / Emote', 'LB / RB'],
+          ['Special Ability', 'Left Trigger (LT)']
+        ];
+        guide.innerHTML = rows.map(([a, k]) => `<div class="ctrl-row"><span>${a}</span><kbd>${k}</kbd></div>`).join('');
+      };
+      window.openControlsModal = function() {
+        if (document.pointerLockElement && document.exitPointerLock) { try { document.exitPointerLock(); } catch (_) {} }
+        if (window.stopFiring) window.stopFiring();
+        const cm = document.getElementById('controls-modal');
+        if (!cm) return;
+        cm.classList.add('open');
+        syncCtrlModalButtons();
+        window.renderControlsGuide(detectedInput === 'touch' ? 'touch' : 'pc');
+        window.updateControlsUi();
+      };
+      window.closeControlsModal = function() {
+        const cm = document.getElementById('controls-modal');
+        if (cm) cm.classList.remove('open');
+        window.updateControlsUi();
+      };
+      window.updateControlsUi();
 
       // ========================================================
       // MAIN 60 FPS ANIMATION & PHYSICS LOOP
@@ -6467,11 +6750,11 @@ window.addEventListener('error', function(ev) {
         ['clues','🧩','Detective',n=>'Find '+n+' clues',[1,2,3,5,8]],
         ['dist','👟','Wanderer',n=>'Travel '+n+' meters on foot',[100,500,1000,2500,5000,10000,25000,50000]],
         ['play','⏱️','Dedicated',n=>'Play for '+n+' minutes',[1,5,10,20,30,60,120,240],60],
-        ['guns','🔫','Armory',n=>'Own '+n+' guns',[2,5,10,20,35,50]],
-        ['melee','🗡️','Bladesmith',n=>'Own '+n+' melee weapons',[2,4,8,12,22]],
-        ['tanks','🚜','Tank Collector',n=>'Own '+n+' tanks',[2,5,10,20]],
-        ['mechs','🤖','Mech Collector',n=>'Own '+n+' Gundam mechs',[2,4,8,12]],
-        ['boats','🚤','Fleet Admiral',n=>'Own '+n+' boats',[2,4,8,12]],
+        ['guns','🔫','Armory',n=>'Own '+n+' guns',[2,4,6,8,10]],
+        ['melee','🗡️','Bladesmith',n=>'Own '+n+' melee weapons',[2,4,7,11]],
+        ['tanks','🚜','Tank Collector',n=>'Own '+n+' tanks',[2,3,5]],
+        ['mechs','🤖','Mech Collector',n=>'Own '+n+' Gundam mechs',[2,4,7,10]],
+        ['boats','🚤','Fleet Admiral',n=>'Own '+n+' boats',[2,4,6]],
         ['skins','🎨','Fashionista',n=>'Own '+n+' skins',[2,5,10,20]],
         ['drip','💎','Drip Lord',n=>'Own '+n+' drip items',[2,5,10,20]],
         ['emotes','💃','Dancer',n=>'Own '+n+' emotes',[4,6,10]],
@@ -6501,21 +6784,41 @@ window.addEventListener('error', function(ev) {
         ['aArmor','abil','🛡️','Iron Skin','Take less damage',8,2,l=>'-'+l*4+'% damage taken'],
         ['aSpeed','abil','👟','Fleet Foot','Move faster',8,2,l=>'+'+l*4+'% speed'],
         ['aCoin','abil','🪙','Treasure Hunter','More coins from kills',10,2,l=>'+'+l*5+'% coins'],
+        ['aJump','abil','🕊️','Feather Boots','Extra mid-air jumps',3,3,l=>'+'+l+' mid-air jump'+(l>1?'s':'')],
         ['aVamp','abil','🧛','Vampiric Kills','Heal when you defeat an enemy',5,3,l=>'heal '+l*3+'% max HP per kill'],
-        ['aNova','abil','💥','Nova Burst','ACTIVE: blast every enemy around you',5,3,l=>l?'Blast '+Math.round(250*(1+.35*l))+' dmg, radius 14, cooldown '+Math.max(8,20-2*l)+'s':'Locked']
+        ['aNova','abil','💥','Special Pulse Power','Powers up your Q / Special Pulse',5,3,l=>l?'Blast '+Math.round(250*(1+.35*l))+' dmg, radius 14, cooldown '+Math.max(8,20-2*l)+'s':'Locked']
       ];
+      // One-time safe migration from legacy Vault upgrades into unified Upgrade Tree
+      try {
+        if (!localStorage.getItem('nuggies_vault_migrated_v1')) {
+          const oldV = JSON.parse(localStorage.getItem('nuggies_vault_v1') || '{}');
+          const mapV = { speed: 'aSpeed', hp: 'aHp', dmg: 'gDmg', mag: 'gMag', coin: 'aCoin', jump: 'aJump', regen: 'aRegen' };
+          Object.keys(mapV).forEach(k => {
+            if (oldV[k] > 0) {
+              const def = UP_DEFS.find(u => u[0] === mapV[k]);
+              if (def) AP.up[mapV[k]] = Math.min(def[5], Math.max(AP.up[mapV[k]] || 0, oldV[k]));
+            }
+          });
+          localStorage.setItem('nuggies_vault_migrated_v1', '1');
+          localStorage.setItem('nuggies_ap_v1', JSON.stringify(AP));
+        }
+      } catch (e) {}
       const L = id => AP.up[id] || 0;
       const UPG = {
-        shot: d => { const c = Math.random() < Math.min(.4, .04 * L('gCrit')); UPG.crit = c; return d * (1 + .06 * L('gDmg')) * (c ? 2 : 1) * (window.META ? META.dmgMult() : 1); },
-        reload: () => 1 - .07 * L('gRel'), mag: () => (1 + .1 * L('gMag')) * (window.META ? META.magMult() : 1),
-        melee: () => 1 + .08 * L('mDmg'), reach: () => 1 + .05 * L('mReach'), cd: () => Math.max(.4, 1 - .05 * L('mCd')),
+        shot: d => { const c = Math.random() < Math.min(.4, .04 * L('gCrit')); UPG.crit = c; const stMult = window.NUGGIE_STORY ? NUGGIE_STORY.getDamageMult() : 1; return d * (1 + .06 * L('gDmg')) * (c ? 2 : 1) * stMult * (window.META && META.relicOn ? 1 : (window.META ? META.dmgMult() : 1)); },
+        reload: () => 1 - .07 * L('gRel'), mag: () => (1 + .1 * L('gMag')),
+        melee: () => (1 + .08 * L('mDmg')) * (window.NUGGIE_STORY ? NUGGIE_STORY.getDamageMult() : 1), reach: () => 1 + .05 * L('mReach'), cd: () => Math.max(.4, 1 - .05 * L('mCd')),
         lifeHit: () => { if (L('mLife')) state.hp = Math.min(state.maxHp, state.hp + state.maxHp * .015 * L('mLife')); },
-        speed: () => (1 + .04 * L('aSpeed')) * (window.META ? META.speedMult() : 1), armor: () => 1 - .04 * L('aArmor'), coin: () => (1 + .05 * L('aCoin')) * (window.META ? META.coinMult() : 1),
+        speed: () => (1 + .04 * L('aSpeed')) * (window.NUGGIE_STORY && NUGGIE_STORY.getSandboxFlags().superSpeed ? 1.55 : 1),
+        armor: () => 1 - .04 * L('aArmor'),
+        coin: () => (1 + .05 * L('aCoin')) * (window.META ? META.coinMult() : 1) * (window.NUGGIE_STORY ? NUGGIE_STORY.getCoinMult() : 1),
+        extraJumps: () => L('aJump'),
         nova: () => {
           const l = L('aNova'); if (window.__apOpen) return;
-          if (!l) { showToast('💥 Nova Burst is locked — unlock it in 🏆 Level Up → Abilities'); return; }
-          if (AP.nova > 0) { showToast('💥 Nova Burst ready in ' + Math.ceil(AP.nova) + 's'); return; }
-          AP.nova = Math.max(8, 20 - 2 * l); AP.s.nova++;
+          if (!l) return;
+          const instCd = !!(window.NUGGIE_STORY && NUGGIE_STORY.getSandboxFlags().instCd);
+          if (!instCd && AP.nova > 0) return;
+          AP.nova = instCd ? 0.4 : Math.max(8, 20 - 2 * l); AP.s.nova++;
           spawnShockwave(player.root.position, 0xfacc15, 14); spawnShockwave(player.root.position, 0xffffff, 8); state.screenShake = 0.35; FX_burst(player.root.position.x, player.root.position.y + 1, player.root.position.z, [1, .8, .2], 160, 16, 3); FX_pulse('250,204,21', .4); sfx('nova');
           enemies.forEach(en => { if (en.hp > 0 && en.root.position.distanceTo(player.root.position) < 14) damageEnemy(en, 250 * (1 + .35 * l)); });
         }
@@ -6580,7 +6883,7 @@ window.addEventListener('error', function(ev) {
         }
         apPageEl.innerHTML = h + '</div>'; apPageEl.scrollTop = sc;
       }
-      window.addEventListener('keydown', e => { if (e.key === 'Escape' && window.__apOpen) closeAPPage(); else if (e.key.toLowerCase() === 'g' && !e.repeat && !window.__apOpen) UPG.nova(); });
+      window.addEventListener('keydown', e => { if (e.key === 'Escape' && window.__apOpen) closeAPPage(); });
 
 
       // ================= FX PACK: damage numbers, sparks, storms, lens flare, grading, sound, UI polish =================
@@ -6694,7 +6997,7 @@ window.addEventListener('error', function(ev) {
         S.un = S.un || {}; S.nt = S.nt || {}; S.mg = Object.assign({ best: 0, played: 0, ghost: [], board: [] }, S.mg);
         const sv = () => { try { localStorage.setItem(LSK, JSON.stringify(S)); } catch (e) {} };
         const toast = m => { try { showToast(m); } catch (e) {} };
-        const cfg = { taa: false, vol: true, pbr: true, trails: true, hit: false, dof: false, dofP: false, rig: true, ex: 1, co: 1, lut: 0, rs: 1, paused: false };
+        const cfg = { taa: false, vol: false, pbr: false, trails: true, hit: false, dof: false, dofP: false, rig: true, ex: 1, co: 1, lut: 0, rs: 1, paused: false };
         let clock = 0, frame = 0, buffUntil = 0, taa, grade, bokeh;
         const rel = () => { try { return META._state().RELAY; } catch (e) { return null; } };
         const rp = { on: false, t0: 0, seen: new WeakSet() };
@@ -6877,12 +7180,12 @@ window.addEventListener('error', function(ev) {
         function chk() { for (const k in CAN) for (const id in CAN[k]) { const key = k + id; if (id !== 'none' && CAN[k][id]() && !S.nt[key]) { S.nt[key] = 1; toast('🎁 Pocket Nuggie ' + k + ' unlocked: ' + id.toUpperCase()); } } }
         let celeb = 0, cow = 0, lastCoins = state.coins, lastP = new V3().copy(player.root.position), passive = 0, evoT = 0, sparkT = 0;
         function onKill() { S.kills++; if (Math.random() < .4) { S.treats++; toast('🍗 Nuggie treat found! (' + S.treats + ')'); } celeb = 1.4; chk(); sv(); }
-        function feed() { if (S.treats <= 0) return toast('No treats! Eliminate enemies or play Reflex Rush.'); S.treats--; S.hunger = Math.min(100, S.hunger + 35); celeb = 1; spawnSparks(root.position.clone().add(new V3(0, 1, 0)), 0xfacc15, 14); toast('😋 Yum! Pocket Nuggie fed.'); }
+        function feed() { if (S.treats <= 0) return toast('No treats! Eliminate enemies or play Reflex Rush.'); S.treats--; S.hunger = 100; buffUntil = Math.max(buffUntil, clock + 60); state.coins += 120; celeb = 1.6; spawnSparks(root.position.clone().add(new V3(0, 1, 0)), 0xfacc15, 16); try { updateHud(); } catch (e) {} toast('😋 Treat Boost! +15% Speed for 60s & +120 🪙'); }
         function care(dt) {
-          S.hunger = Math.max(0, S.hunger - dt * .35);
+          S.hunger = Math.max(70, S.hunger);
           const pp = player.root.position, dx = pp.x - lastP.x, dz = pp.z - lastP.z, d = Math.hypot(dx, dz); if (d < 5) S.dist += d; lastP.copy(pp);
           if (state.coins - lastCoins >= 200) celeb = Math.max(celeb, 1.2); lastCoins = state.coins;
-          passive += dt; if (passive > 25 && state.pocketNuggieActive && S.hunger > 40) { passive = 0; state.coins += 60; toast('🐣 Your well-fed Nuggie scavenged +60 🪙'); try { updateHud(); } catch (e) {} }
+          passive += dt; if (passive > 25 && state.pocketNuggieActive) { passive = 0; state.coins += 60; toast('🐣 Pocket Nuggie scavenged +60 🪙'); try { updateHud(); } catch (e) {} }
           evoT += dt; if (evoT > 5) { evoT = 0; const ag = S.kills * 40; let e = S.evo; if (S.kills >= 20 && ag >= S.dist) e = 'spiky'; else if (S.dist >= 1200 && S.dist > ag) e = 'stealth'; if (e !== S.evo) { S.evo = e; toast('✨ Your Pocket Nuggie evolved: ' + e.toUpperCase() + '!'); sv(); } }
           applyEvo();
           let near = 99; enemies.forEach(en => { if (en.hp > 0 && en.root) near = Math.min(near, en.root.position.distanceTo(root.position)); });
@@ -6901,7 +7204,7 @@ window.addEventListener('error', function(ev) {
           const hats = Object.keys(CAN.hat).map(id => b('hat:' + id, CAN.hat[id]() ? id : '🔒 ' + REQ[id], S.hat === id, !CAN.hat[id]())).join('');
           const aur = Object.keys(CAN.aura).map(id => b('aura:' + id, CAN.aura[id]() ? id : '🔒 ' + REQ[id], S.aura === id, !CAN.aura[id]())).join('');
           const g = (k, t) => b('cfg:' + k, t + (cfg[k] ? ' ON' : ' OFF'), cfg[k]);
-          lab.innerHTML = `<div style="font-weight:900">🐣 NUGGIE LAB</div><div style="margin:6px 0">Form: <b>${S.evo.toUpperCase()}</b> • Kills ${S.kills} • 🍗 ${S.treats}</div><div style="height:8px;background:#334155;border-radius:6px"><div style="height:8px;width:${S.hunger}%;background:${S.hunger > 40 ? '#22c55e' : '#ef4444'};border-radius:6px"></div></div><div style="font-size:10px;opacity:.8">Fed above 40% = +5% sprint &amp; passive coins</div>${b('feed', '🍗 Feed', 0)}${b('mg', '🎮 Reflex Rush', 0)}<div style="margin-top:6px">Hats</div>${hats}<div>Auras</div>${aur}<div style="margin-top:6px">Graphics</div>${g('taa', 'TAA')}${g('vol', 'Atmos+GI')}${g('pbr', 'PBR detail')}<div style="font-size:10px;opacity:.7;margin-top:4px">Replay controls appear in 🎞 Replay.</div>`;
+          lab.innerHTML = `<div style="font-weight:900">🐣 NUGGIE LAB</div><div style="margin:6px 0">Form: <b>${S.evo.toUpperCase()}</b> • Kills ${S.kills} • 🍗 ${S.treats}</div><div style="font-size:10px;opacity:.85;margin-bottom:4px">Active perks: +5% speed &amp; +60🪙/25s. Treats trigger a 60s turbo boost!</div>${b('feed', '🍗 Give Treat Boost', 0)}${b('mg', '🎮 Reflex Rush', 0)}<div style="margin-top:6px">Hats</div>${hats}<div>Auras</div>${aur}<div style="margin-top:6px">Graphics</div>${g('taa', 'TAA')}${g('vol', 'Atmos+GI')}${g('pbr', 'PBR detail')}<div style="font-size:10px;opacity:.7;margin-top:4px">Replay controls appear in 🎞 Replay.</div>`;
         }
         lab.addEventListener('click', e => { const bt = e.target.closest('[data-a]'); if (!bt) return; const [k, v] = bt.dataset.a.split(':');
           if (k === 'feed') feed(); else if (k === 'mg') openMG(); else if (k === 'hat' && CAN.hat[v]()) { S.hat = v; setHat(v); } else if (k === 'aura' && CAN.aura[v]()) S.aura = v; else if (k === 'cfg') { cfg[v] = !cfg[v]; if (v === 'pbr' && cfg.pbr) pbr(); }
@@ -7002,14 +7305,15 @@ window.addEventListener('error', function(ev) {
         const _ss = spawnSparks; spawnSparks = function (o, c, k, s) { if (particles.length > CAP[tier]) return; return _ss.call(this, o, c, tier > 1 ? Math.ceil(k / 2) : k, s); };
         function shadowCasters(off) { scene.traverse(o => { if (!o.isMesh) return; if (off) { if (o.castShadow && !o.userData.__cs) { const g = o.geometry; if (g && g.boundingSphere && g.boundingSphere.radius * Math.max(o.scale.x, o.scale.y, o.scale.z) < 1.2) { o.castShadow = false; o.userData.__cs = 1; } } } else if (o.userData.__cs) { o.castShadow = true; o.userData.__cs = 0; } }); }
         function apply() {
-          const wantMode = tier >= 2 ? 'perf' : 'ultra'; if (GFX.mode !== wantMode) setGraphicsMode(wantMode);
+          const wantMode = tier >= 1 ? 'perf' : 'ultra'; if (GFX.mode !== wantMode) setGraphicsMode(wantMode);
           renderer.setPixelRatio(PR[tier]); renderer.setSize(window.innerWidth, window.innerHeight); resizePost();
+          renderer.shadowMap.enabled = tier < 3;
           GFX.postOK = tier < 3 && !!composer; shadowCasters(tier >= 2);
           try { const sz = tier >= 2 ? 512 : 768; if (rRT.width !== sz) rRT.setSize(sz, sz); } catch (e) {}
         }
         const P = {
           get tier() { return tier; }, noTaa: () => tier >= 1, noVol: () => tier >= 1,
-          water: f => tier <= 1 ? f % 2 === 0 : f % 3 === 0,
+          water: f => tier === 0 && f % 3 === 0,
           shadow: f => f % (tier === 0 ? 2 : tier === 1 ? 3 : 5) === 0,
           setAuto(v) { auto = v; }, isAuto: () => auto,
           cycle() { if (auto) { auto = false; tier = 0; } else if (tier < 3) tier++; else { auto = true; tier = 0; } apply(); pill.textContent = 'Q' + tier + (auto ? ' auto' : ' manual'); },
@@ -7349,6 +7653,7 @@ window.addEventListener('error', function(ev) {
         if (window.META && META.replayActive()) { META.replayTick(rawDt * (window.__ENH ? __ENH.rs() : 1)); return; }
         AP_tick(dt, t);
         try { META.update(dt, t, rawDt); } catch (e) {}
+        try { window.NUGGIE_STORY && NUGGIE_STORY.onTick(dt, t); } catch (e) {}
 
         if (isFiring) {
           fireCooldown -= dt;
@@ -7357,6 +7662,22 @@ window.addEventListener('error', function(ev) {
             fireCooldown = state.weaponMode === 'melee'
               ? MELEE_MODELS[state.selectedMeleeIdx].cooldown
               : (state.vehicleType === 'boat' ? boatRate() : GUN_MODELS[state.selectedGunIdx].rate);
+          }
+        }
+        if (fireFaceHoldTimer > 0) fireFaceHoldTimer = Math.max(0, fireFaceHoldTimer - dt);
+        updateTargetLockRing(dt, t);
+        if (!isFiring && window.CTRL && CTRL.autoFire && !isAnyOverlayOpen() && ![2, 3, 4, 6].includes(state.sector)) {
+          autoFireCd -= dt;
+          if (autoFireCd <= 0) {
+            const maxR = state.weaponMode === 'melee' && state.vehicleType === 'none' ? 7 : 62;
+            if (lockedEnemyRef && lockedEnemyRef.root.position.distanceTo(player.root.position) <= maxR) {
+              window.fireAction();
+              autoFireCd = state.weaponMode === 'melee'
+                ? MELEE_MODELS[state.selectedMeleeIdx].cooldown
+                : (state.vehicleType === 'boat' ? boatRate() : GUN_MODELS[state.selectedGunIdx].rate);
+            } else {
+              autoFireCd = 0.08;
+            }
           }
         }
 
@@ -7378,7 +7699,7 @@ window.addEventListener('error', function(ev) {
         // Update Coyote Time & Jump Buffer Timers
         if (player.onGround) {
           player.coyoteTimer = 0.14;
-          player.airJumps = 1 + (window.META ? META.extraJumps() : 0);
+          player.airJumps = 1 + UPG.extraJumps();
         } else {
           player.coyoteTimer = Math.max(0, player.coyoteTimer - dt);
         }
@@ -7471,7 +7792,7 @@ window.addEventListener('error', function(ev) {
 
             // ===== DRIFT CHARGE & MINI-TURBO (hold SHIFT / SPACE while steering) =====
             try {
-              const driftHeld = (keys['shift'] || keys[' ']) && Math.abs(steer) > 0.3 && racingState.kartSpeed > 10;
+              const driftHeld = (keys['shift'] || keys[' '] || touchSprintHeld) && Math.abs(steer) > 0.25 && racingState.kartSpeed > 10;
               if (driftHeld) {
                 racingState.driftCharge = Math.min(1, (racingState.driftCharge || 0) + dt * (0.5 + Math.abs(steer) * 0.45));
                 racingState.driftDir = steer > 0 ? 1 : -1;
@@ -7545,6 +7866,7 @@ window.addEventListener('error', function(ev) {
                 state.coins += prize;
                 spawnShockwave(player.root.position, 0xfacc15, 14);
                 showToast(`🏆 GRAND PRIX FINISH — ${racingState.rank === 1 ? '1ST PLACE CHAMPION!' : racingState.rank + 'ND/RD PLACE!'} (+${prize.toLocaleString()} Coins!)`);
+                try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(2, { rank: racingState.rank }); } catch (e) {}
               }
             }
             racingState.nextWpIdx = (racingState.nextWpIdx + 1) % racingState.waypoints.length;
@@ -7737,7 +8059,9 @@ window.addEventListener('error', function(ev) {
           : state.vehicleType === 'boat'
           ? (inWater ? BOAT_MODELS[state.selectedBoatIdx].speed * 1.65 * (boatBoostTimer > 0 ? 2.15 : 1) : 1.5)
           : (inWater ? 8.2 : 13.8) * (window.__ENH ? window.__ENH.speedMul() : 1);
-        baseSpeed *= UPG.speed(); if (SC.on) baseSpeed *= 0.4;
+        baseSpeed *= UPG.speed();
+        if (SC.on) baseSpeed *= 0.4;
+        else if (state.vehicleType === 'none' && (keys['shift'] || touchSprintHeld)) baseSpeed *= 1.32;
 
         const inputLen = Math.hypot(moveX, moveY);
         let targetVelX = 0;
@@ -7775,6 +8099,9 @@ window.addEventListener('error', function(ev) {
               const stern = player.root.position.clone().add(new THREE.Vector3(-Math.sin(player.root.rotation.y) * 2.4, 0.1, -Math.cos(player.root.rotation.y) * 2.4));
               spawnDust(stern, 0xe0f2fe, 2);
             }
+          } else if (state.vehicleType === 'none' && (isFiring || fireFaceHoldTimer > 0)) {
+            // Keep facing target / crosshair while strafing or backing up during combat!
+            player.root.rotation.y = lastFireAimYaw;
           } else {
             player.root.rotation.y = worldAngle;
           }
@@ -7877,6 +8204,7 @@ window.addEventListener('error', function(ev) {
               spawnShockwave(parkourState.trophy.position, 0xfacc15, 12);
               updateHud();
               showToast('🏆 SKY PARKOUR SUMMIT CONQUERED! (+5,000 Coins!)');
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(6, { time: parkourState.runTime || 999 }); } catch (e) {}
             }
           }
 
@@ -8148,14 +8476,15 @@ window.addEventListener('error', function(ev) {
               pad.ring.scale.set(pulse, pulse, 1);
 
               const distP = Math.hypot(player.root.position.x - pad.x, player.root.position.z - pad.z);
+              const isFreePad = !!(window.NUGGIE_STORY && NUGGIE_STORY.isFreeMode());
               if (distP <= pad.radius + 0.45 && Math.abs(player.root.position.y) < 1.5) {
-                if (state.coins >= pad.cost) {
+                if (isFreePad || state.coins >= pad.cost) {
                   pad.stepProgress += dt * 3.0;
                   pad.fillRing.scale.set(pad.stepProgress, pad.stepProgress, 1);
                   if (pad.stepProgress >= 1.0) {
                     pad.stepProgress = 0;
                     pad.fillRing.scale.set(0.01, 0.01, 1);
-                    state.coins -= pad.cost;
+                    if (!isFreePad) state.coins -= pad.cost;
                     spawnShockwave(new THREE.Vector3(pad.x, 0.2, pad.z), 0x22c55e, 5.5);
 
                     if (pad.kind === 'reactor') {
@@ -8171,6 +8500,7 @@ window.addEventListener('error', function(ev) {
                       pad.cost = Math.round(pad.cost * 1.25);
                       showToast(`❤️ Repaired Omega Core (+250 HP)!`);
                     } else if (pad.kind === 'turret') {
+                      try { window.NUGGIE_STORY && NUGGIE_STORY.onTurretBuilt(); } catch (e) {}
                       const spec = HUB_TURRET_SPECS[pad.turretType];
                       if (pad.tier === 0) {
                         const tx = pad.x + (pad.x >= 0 ? 1.8 : -1.8);
@@ -8506,6 +8836,7 @@ window.addEventListener('error', function(ev) {
                   state.coins += 4000;
                   updateHud();
                   showToast('🕯️ ALL 5 SOUL LANTERNS COLLECTED! The Haunted Swamp Curse is Banished! (+4,000 Coins)');
+                  try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(3, { collected: horrorState.collected }); } catch (e) {}
                   horrorState.ghosts.forEach(g => { g.grp.visible = false; });
                 } else {
                   showToast(`🕯️ Soul Lantern ${horrorState.collected}/${horrorState.total} Found! Keep running!`);
@@ -8683,6 +9014,7 @@ window.addEventListener('error', function(ev) {
 
             if (!gardenState.cleared && gardenState.bossSpawned && !enemies.some(e => e.isBoss && e.hp > 0)) {
               gardenState.cleared = true;
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(7, {}); } catch (e) {}
               state.coins += 6000;
               gardenState.fog.forEach(f => { f.mesh.material.opacity = 0.05; });
               gardenState.chompers.forEach(ch => { ch.grp.visible = false; });
@@ -8763,6 +9095,7 @@ window.addEventListener('error', function(ev) {
 
             if (!parkState.cleared && parkState.bossSpawned && !enemies.some(e => e.isBoss && e.hp > 0)) {
               parkState.cleared = true;
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(8, {}); } catch (e) {}
               state.coins += 6000;
               spawnShockwave(player.root.position, 0xfacc15, 16);
               showToast('🎪 CARNIVAL OF RUIN CONQUERED! The lights flicker back on... (+6,000 Coins)');
@@ -8845,6 +9178,7 @@ window.addEventListener('error', function(ev) {
               try { updateHealthBar(K.hb, K.hp / K.maxHp); } catch (e) {}
             } else if (!kaijuState.cleared) {
               kaijuState.cleared = true;
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(9, {}); } catch (e) {}
               state.coins += 14000;
               spawnShockwave(player.root.position, 0xfacc15, 20);
               spawnSparks(new THREE.Vector3(0, 24, -40), 0xffa12b, 60, 16);
@@ -8942,6 +9276,7 @@ window.addEventListener('error', function(ev) {
               }
             } else if (trainState.bossSpawned && !trainState.cleared) {
               trainState.cleared = true;
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(10, {}); } catch (e) {}
               state.coins += 9000;
               spawnShockwave(player.root.position, 0xfacc15, 16);
               showToast('🚄 TRAIN SECURED — THE CONDUCTOR IS DOWN! (+9,000 Coins)');
@@ -9054,6 +9389,7 @@ window.addEventListener('error', function(ev) {
 
             if (m.hp <= 0 && mirrorState.echoes.every(e => e.hp <= 0) && !mirrorState.cleared) {
               mirrorState.cleared = true;
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onSectorClear(11, {}); } catch (e) {}
               state.coins += 11000;
               spawnShockwave(player.root.position, 0xa855f7, 20);
               spawnSparks(player.root.position.clone().add(new THREE.Vector3(0, 1, 0)), 0x38bdf8, 50, 12);
@@ -9165,6 +9501,7 @@ window.addEventListener('error', function(ev) {
           }
           if (ball.position.z < -39.5 && Math.abs(ball.position.x) < 6.4) {
             fifaState.scoreYou++;
+            try { window.NUGGIE_STORY && NUGGIE_STORY.onFifaGoal(fifaState.scoreYou, fifaState.scoreCpu); } catch (e) {}
             state.coins += 1000;
             spawnShockwave(ball.position, 0x38bdf8, 9);
             try {
@@ -9368,8 +9705,9 @@ window.addEventListener('error', function(ev) {
           const dy = eb.mesh.position.y - playerHitY;
           const dz = eb.mesh.position.z - playerPos.z;
           if (dx * dx + dy * dy + dz * dz < 1.45 * 1.45) {
+            const godMode = !!(window.NUGGIE_STORY && NUGGIE_STORY.getSandboxFlags().godMode);
             const armorMult = state.vehicleType === 'mech' ? 0.35 : state.vehicleType === 'tank' ? 0.45 : 1.0;
-            state.hp = Math.max(0, state.hp - eb.dmg * armorMult * UPG.armor() * (window.META ? META.incoming() : 1));
+            if (!godMode) state.hp = Math.max(0, state.hp - eb.dmg * armorMult * UPG.armor() * (window.META ? META.incoming() : 1));
             state.combatRegenDelay = 4.0;
             state.screenShake = 0.18;
             if (state.hp <= 0) {
@@ -9377,6 +9715,7 @@ window.addEventListener('error', function(ev) {
               player.root.position.set(0, 0, 0);
               spawnShockwave(player.root.position, 0x38bdf8, 8);
               try { META.markDeath(state.sector); } catch (e) {}
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onPlayerDeath(state.sector); } catch (e) {}
               showToast('💫 Knocked Out! Respawned safely at Central Camp Hub!');
             }
             updateHud();
@@ -9399,6 +9738,7 @@ window.addEventListener('error', function(ev) {
               spawnShockwave(ch.mesh.position, 0xfacc15, 5);
               updateHud();
               showToast(`📦 Opened Golden Chest (${state.chestsOpened}/12)! +1,200 Coins!`);
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onChestOpen(state.chestsOpened); } catch (e) {}
             }
           }
         });
@@ -9414,6 +9754,7 @@ window.addEventListener('error', function(ev) {
               spawnShockwave(cl.mesh.position, 0x38bdf8, 5);
               updateHud();
               showToast(`🧩 Discovered Ancient Clue (${state.cluesFound}/3)! +1,500 Coins!`);
+              try { window.NUGGIE_STORY && NUGGIE_STORY.onClueFound(state.cluesFound); } catch (e) {}
             }
           }
         });
@@ -9640,7 +9981,6 @@ window.addEventListener('error', function(ev) {
           sw.age += dt;
           const p = sw.age / sw.maxAge;
           sw.mesh.scale.setScalar(1 + p * sw.maxScale);
-          sw.mesh.material.opacity = 1 - p;
           if (p >= 1) {
             levelGroup.remove(sw.mesh);
             continue;
@@ -9658,9 +9998,10 @@ window.addEventListener('error', function(ev) {
             pt.vel.y -= 15 * dt;
             pt.vel.multiplyScalar(Math.max(0, 1 - 2.1 * dt));
             pt.mesh.rotation.x += (pt.spin || 0) * dt;
-            pt.mesh.scale.multiplyScalar(Math.max(0, 1 - 1.5 * dt));
+            pt.mesh.scale.multiplyScalar(Math.max(0.05, 1 - 2.0 * dt));
+          } else {
+            pt.mesh.scale.setScalar(Math.max(0.05, pt.life * 2.2));
           }
-          pt.mesh.material.opacity = Math.max(0, pt.life * (pt.spark ? 2.6 : 2));
           if (pt.life <= 0) {
             levelGroup.remove(pt.mesh);
             continue;
@@ -9668,6 +10009,14 @@ window.addEventListener('error', function(ev) {
           particles[particleWrite++] = pt;
         }
         particles.length = particleWrite;
+
+        // Distinct per-character animation feel for all enemies!
+        if (window.NUGGIE_CHARACTERS) {
+          for (let i = 0; i < enemies.length; i++) {
+            const en = enemies[i];
+            if (en && en.hp > 0 && en.feel) window.NUGGIE_CHARACTERS.animateFeel(en, dt, t + i * 0.7);
+          }
+        }
 
         // ========================================================
         // SPHERICAL CAMERA ORBIT + GROUND COLLISION GUARD
@@ -9750,7 +10099,8 @@ window.addEventListener('error', function(ev) {
         // PERF: refresh shadow map every other frame instead of every frame
         renderer.shadowMap.autoUpdate = false;
         renderer.shadowMap.needsUpdate = (window.__PERF ? __PERF.shadow(fxN) : (fxN % 2 === 0));
-        if (state.sector === 0 && fxWaterMesh && fxWaterMesh.parent && (window.__PERF ? __PERF.water(fxN) : (fxN % 2 === 0))) {
+        // PERF: Only run expensive planar water double-render in PS5 Ultra when near the northern sea!
+        if (GFX.mode === 'ultra' && state.sector === 0 && player.root.position.z < -65 && fxWaterMesh && fxWaterMesh.parent && (window.__PERF ? __PERF.water(fxN) : (fxN % 3 === 0))) {
           try {
             camera.updateMatrixWorld();
             const wy = -0.35, cp = camera.position, f = new THREE.Vector3();
@@ -9818,10 +10168,52 @@ window.addEventListener('error', function(ev) {
       });
 
       drawScope();
-      canvas.addEventListener('wheel', e => { if (SC.on) { e.preventDefault(); scopeStep(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
+      canvas.addEventListener('wheel', e => {
+        if (SC.on) { e.preventDefault(); scopeStep(e.deltaY < 0 ? 1 : -1); }
+        else if (document.pointerLockElement === canvas && state.vehicleType === 'none' && ![2, 3, 4, 6].includes(state.sector)) {
+          e.preventDefault(); toggleWeaponMode();
+        }
+      }, { passive: false });
       canvas.addEventListener('contextmenu', e => e.preventDefault());
-      canvas.addEventListener('pointerdown', e => { if (e.button === 2) toggleScope(); });
       window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'z' && SC.on) scopeStep(SC.zi >= SC.mags.length - 1 ? -9 : 1); });
+      window.NUGGIE_API = {
+        THREE, state, scene, levelGroup, player, camera,
+        get enemies() { return enemies; },
+        set enemies(v) { enemies = v; },
+        get enemyBullets() { return enemyBullets; },
+        set enemyBullets(v) { enemyBullets = v; },
+        get chests() { return chests; },
+        get clues() { return clues; },
+        get seaShips() { return seaShips; },
+        get camYaw() { return camYaw; },
+        SECTOR_NAMES, GUN_MODELS, MELEE_MODELS, MOD_MODELS, TANK_MODELS, MECH_MODELS, BOAT_MODELS, NUGGIE_SKINS,
+        AP, UPG, META,
+        hubDefenseState, racingState, horrorState, fifaState, parkourState, gardenState, parkState,
+        get kaijuState() { return kaijuState; },
+        get trainState() { return trainState; },
+        get mirrorState() { return mirrorState; },
+        dirLight, hemiLight, rimLight, skyDome,
+        spawnEnemy, damageEnemy, spawnShockwave, spawnSparks, spawnDust, fxLightPulse,
+        createNuggieCharacter, getTerrainHeight, rebuildEquippedWeaponMeshes, rebuildVehicleMesh,
+        buildSectorSafely, updateHud, showToast, sfx,
+        clearAllEnemies: () => {
+          enemies.forEach(en => { if (en.root) levelGroup.remove(en.root); });
+          enemies.length = 0;
+          enemyBullets.forEach(eb => { if (eb.mesh) levelGroup.remove(eb.mesh); });
+          enemyBullets.length = 0;
+          document.getElementById('boss-hud')?.classList.remove('active');
+        },
+        resetCooldowns: () => {
+          tankAbilityCooldown = 0; mechFlightCooldown = 0; boatAbilityCooldown = 0; AP.nova = 0;
+        },
+        addUpgradeStars: (n) => {
+          AP.ap = (AP.ap || 0) + n;
+          try { localStorage.setItem('nuggies_ap_v1', JSON.stringify(AP)); } catch (e) {}
+        },
+        getTotalUpgradeLevels: () => Object.values(AP.up || {}).reduce((a, b) => a + (b || 0), 0)
+      };
+      try { window.dispatchEvent(new CustomEvent('nuggie-api-ready')); } catch (e) {}
+
       window.addEventListener('studio-intro-ended', maybeStartRuntime);
       buildSectorSafely(0);
       maybeStartRuntime();
